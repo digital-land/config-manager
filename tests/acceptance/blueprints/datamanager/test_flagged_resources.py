@@ -460,16 +460,15 @@ def test_unknown_process_lock_redirects_home(client):
     assert response.headers["Location"] == "/index"
 
 
-def test_process_lock_toggle_allows_authenticated_non_admin(client, app):
+def test_process_lock_toggle_allows_authenticated_non_admin(
+    client, app, logged_in_user
+):
     previous_authentication_on = app.config["AUTHENTICATION_ON"]
     app.config["AUTHENTICATION_ON"] = True
     db.session.query(ServiceLock).filter_by(name=ADD_DATA_LOCK).delete()
     db.session.commit()
 
     try:
-        with client.session_transaction() as sess:
-            sess["user"] = {"login": "test-user", "is_admin": False}
-
         response = client.post("/process-lock/add-data/toggle")
         assert response.status_code == 302
         assert response.headers["Location"] == "/index"

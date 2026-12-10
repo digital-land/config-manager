@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
 )
 
-from config.config import Config
+from config.config import Config, DevelopmentConfig
 
 
 def test_wsgi_defaults_to_production_config(app, monkeypatch):
@@ -15,6 +15,13 @@ def test_wsgi_defaults_to_production_config(app, monkeypatch):
     monkeypatch.setattr(Config, "SQLALCHEMY_DATABASE_URI", "sqlite:///:memory:")
     monkeypatch.setattr(Config, "SECRET_KEY", "testing")
     monkeypatch.setattr(Config, "SENTRY_ENABLED", False)
+    monkeypatch.setattr(Config, "INTERNAL_ACCESS_CLIENT_ID", "test-client")
+    monkeypatch.setattr(Config, "INTERNAL_ACCESS_CLIENT_SECRET", "test-secret")
+    monkeypatch.setattr(
+        Config,
+        "INTERNAL_ACCESS_CALLBACK_URL",
+        "https://manage.example.test/auth/authorize",
+    )
     monkeypatch.setattr(
         Config,
         "AUTH_JWT_PRIVATE_KEY",
@@ -38,6 +45,10 @@ def test_wsgi_defaults_to_production_config(app, monkeypatch):
 
 def test_wsgi_allows_explicit_development_config(monkeypatch):
     monkeypatch.setenv("FLASK_CONFIG", "config.DevelopmentConfig")
+    monkeypatch.setattr(DevelopmentConfig, "AUTH_JWT_PRIVATE_KEY", "")
+    monkeypatch.setattr(DevelopmentConfig, "INTERNAL_ACCESS_CLIENT_ID", "")
+    monkeypatch.setattr(DevelopmentConfig, "INTERNAL_ACCESS_CLIENT_SECRET", "")
+    monkeypatch.setattr(DevelopmentConfig, "INTERNAL_ACCESS_CALLBACK_URL", "")
     from application import wsgi
 
     development_app = importlib.reload(wsgi).app
