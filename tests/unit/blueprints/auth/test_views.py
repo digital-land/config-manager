@@ -1,150 +1,363 @@
-from http import HTTPStatus
-from unittest.mock import Mock, patch
+import base64
+import hashlib
+import json
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-from flask import session
+import jwt
+import pytest
+import requests
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+)
 
-from application.blueprints.auth.views import _is_member_of_admin_team
-from application.blueprints.datamanager.router import _require_login
+from application.factory import create_app
+from config.config import TestConfig
+
+ISSUER = "https://identity.example.test"
+ORIGIN = "https://manage.example.test"
 
 
-def test_manage_guard_uses_login_session_not_api_token(app, monkeypatch):
-    monkeypatch.setitem(app.config, "AUTHENTICATION_ON", True)
-    monkeypatch.setitem(app.config, "AUTH_JWT_PRIVATE_KEY", None)
-    with app.test_request_context("/datamanager/"):
-        session["auth_token"] = "expired"
-        assert _require_login().status_code == 302
-        session["user"] = {"id": 123, "login": "alice", "is_admin": False}
-        assert _require_login() is None
+@pytest.fixture
+def oidc_app():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    class OidcConfig(TestConfig):
+        AUTHENTICATION_ON = True
+        AUTH_JWT_PRIVATE_KEY = base64.b64encode(
+            key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+        ).decode()
+        INTERNAL_ACCESS_CLIENT_ID = "manage-test"
+        INTERNAL_ACCESS_CLIENT_SECRET = "test-secret"
+        INTERNAL_ACCESS_ISSUER = ISSUER
+        INTERNAL_ACCESS_CALLBACK_URL = ORIGIN + "/auth/authorize"
+        SAFE_URLS = {"manage.example.test"}
+
+    return create_app(OidcConfig)
 
 
-def test_is_member_of_admin_team_returns_true_for_active_membership(app):
-    app.config["GITHUB_ORG"] = "digital-land"
-    app.config["GITHUB_ADMIN_TEAM_SLUGS"] = "manage-service-admins"
-    app.config["GITHUB_API_BASE_URL"] = "https://api.github.com"
-    response = Mock(status_code=HTTPStatus.OK)
-    response.json.return_value = {"state": "active"}
+@pytest.fixture
+def provider(monkeypatch):
+    """Exercise Authlib's protocol validation; replace only provider HTTP."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    public_key.update(kid="test-key", use="sig", alg="RS256")
+    state = {"nonce": None, "claims": {}, "calls": [], "challenge": None}
 
-    with app.app_context(), patch(
-        "application.blueprints.auth.views.requests.get", return_value=response
-    ) as get:
-        is_admin = _is_member_of_admin_team("gibahjoe", {"Authorization": "Bearer t"})
+    def send(_session, prepared, **kwargs):
+        assert kwargs.get("timeout") == 10
+        state["calls"].append(prepared.url)
+        response = requests.Response()
+        response.status_code = 200
+        response.request = prepared
+        response.headers["Content-Type"] = "application/json"
+        if prepared.url == ISSUER + "/.well-known/openid-configuration":
+            body = {
+                "issuer": ISSUER,
+                "authorization_endpoint": ISSUER + "/authorize",
+                "token_endpoint": ISSUER + "/token",
+                "jwks_uri": ISSUER + "/jwks",
+                "userinfo_endpoint": ISSUER + "/userinfo",
+                "response_types_supported": ["code"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+            }
+        elif prepared.url == ISSUER + "/jwks":
+            body = {"keys": [public_key]}
+        elif prepared.url == ISSUER + "/userinfo":
+            if state.get("userinfo_unavailable"):
+                raise requests.Timeout("private-provider-error")
+            body = {
+                "sub": "staff-123",
+                "email": "person@planning.gov.uk",
+                "email_verified": True,
+                "name": "Test Person",
+            }
+            body.update(state["claims"])
+            body.update(state.get("profile", {}))
+        elif prepared.url == ISSUER + "/token":
+            params = parse_qs(prepared.body)
+            verifier = params.get("code_verifier", [""])[0]
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                .rstrip(b"=")
+                .decode()
+            )
+            assert verifier and challenge == state["challenge"]
+            now = int(time.time())
+            claims = {
+                "iss": ISSUER,
+                "aud": "manage-test",
+                "sub": "staff-123",
+                "iat": now,
+                "exp": now + 300,
+                "nonce": state["nonce"],
+                "email": "person@planning.gov.uk",
+                "email_verified": True,
+                "name": "Test Person",
+                "role": "admin",
+                "is_admin": True,
+            }
+            claims.update(state["claims"])
+            signing_key = state.get("key", key)
+            body = {
+                "access_token": "private-access-token",
+                "token_type": "Bearer",
+                "refresh_token": "private-refresh-token",
+                "id_token": jwt.encode(
+                    claims, signing_key, algorithm="RS256", headers={"kid": "test-key"}
+                ),
+            }
+            if state.get("missing_id_token"):
+                body.pop("id_token")
+        else:
+            raise AssertionError(f"Unexpected external request: {prepared.url}")
+        response._content = json.dumps(body).encode()
+        return response
 
-    assert is_admin is True
-    get.assert_called_once_with(
-        f"{app.config['GITHUB_API_BASE_URL']}/orgs/digital-land/teams/manage-service-admins/memberships/gibahjoe",
-        headers={"Authorization": "Bearer t"},
-        timeout=10,
+    monkeypatch.setattr(requests.sessions.Session, "send", send)
+    return state
+
+
+def begin(client, provider, next_url="/datamanager/"):
+    response = client.get(
+        "/auth/login", query_string={"next": next_url}, base_url=ORIGIN
     )
-
-
-def test_is_member_of_admin_team_returns_false_when_not_a_member(app):
-    app.config["GITHUB_ORG"] = "digital-land"
-    app.config["GITHUB_ADMIN_TEAM_SLUGS"] = "manage-service-admins"
-    app.config["GITHUB_API_BASE_URL"] = "https://api.github.com"
-    response = Mock(status_code=HTTPStatus.NOT_FOUND)
-
-    with app.app_context(), patch(
-        "application.blueprints.auth.views.requests.get", return_value=response
-    ):
-        is_admin = _is_member_of_admin_team("someone", {})
-
-    assert is_admin is False
-
-
-def test_is_member_of_admin_team_checks_later_team_after_pending_membership(app):
-    app.config["GITHUB_ORG"] = "digital-land"
-    app.config["GITHUB_ADMIN_TEAM_SLUGS"] = "team-one,team-two"
-    app.config["GITHUB_API_BASE_URL"] = "https://api.github.com"
-    pending_response = Mock(status_code=HTTPStatus.OK)
-    pending_response.json.return_value = {"state": "pending"}
-    active_response = Mock(status_code=HTTPStatus.OK)
-    active_response.json.return_value = {"state": "active"}
-
-    with app.app_context(), patch(
-        "application.blueprints.auth.views.requests.get",
-        side_effect=[pending_response, active_response],
-    ) as get:
-        is_admin = _is_member_of_admin_team("gibahjoe", {"Authorization": "Bearer t"})
-
-    assert is_admin is True
-    assert get.call_count == 2
-    assert get.call_args_list[0].args[0] == (
-        f"{app.config['GITHUB_API_BASE_URL']}/orgs/digital-land/teams/team-one/memberships/gibahjoe"
-    )
-    assert get.call_args_list[1].args[0] == (
-        f"{app.config['GITHUB_API_BASE_URL']}/orgs/digital-land/teams/team-two/memberships/gibahjoe"
-    )
-
-
-def test_authorize_checks_configured_org_membership_with_timeout(client, app):
-    app.config["GITHUB_ORG"] = "custom-org"
-    app.config["GITHUB_API_BASE_URL"] = "https://api.github.com"
-    token = {"access_token": "token"}
-    user_response = Mock()
-    user_response.json.return_value = {"id": 123, "login": "gibahjoe"}
-    membership_response = Mock(status_code=HTTPStatus.NO_CONTENT)
-
-    with patch(
-        "application.blueprints.auth.views.oauth.github.authorize_access_token",
-        return_value=token,
-    ), patch(
-        "application.blueprints.auth.views.oauth.github.get",
-        return_value=user_response,
-    ), patch(
-        "application.blueprints.auth.views.requests.get",
-        return_value=membership_response,
-    ) as get, patch(
-        "application.blueprints.auth.views._is_member_of_admin_team",
-        return_value=False,
-    ):
-        response = client.get("/auth/authorize")
-
     assert response.status_code == 302
-    with client.session_transaction() as sess:
-        assert sess["user"] == {"id": 123, "login": "gibahjoe", "is_admin": False}
-        assert "auth_token" not in sess
-    get.assert_called_once_with(
-        f"{app.config['GITHUB_API_BASE_URL']}/orgs/custom-org/members/gibahjoe",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": "Bearer token",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-        timeout=10,
+    params = parse_qs(urlsplit(response.location).query)
+    assert response.location.startswith(ISSUER + "/authorize?")
+    assert params["scope"] == ["openid email profile"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["redirect_uri"] == [ORIGIN + "/auth/authorize"]
+    provider["nonce"] = params["nonce"][0]
+    provider["challenge"] = params["code_challenge"][0]
+    return params["state"][0]
+
+
+def finish(client, state):
+    return client.get(
+        "/auth/authorize?" + urlencode({"state": state, "code": "test-code"}),
+        base_url=ORIGIN,
     )
 
 
-def test_authorize_revokes_grant_with_timeout_when_not_org_member(client, app):
-    app.config["GITHUB_ORG"] = "custom-org"
-    app.config["GITHUB_API_BASE_URL"] = "https://api.github.com"
-    app.config["GITHUB_CLIENT_ID"] = "client-id"
-    app.config["GITHUB_CLIENT_SECRET"] = "client-secret"
-    token = {"access_token": "token"}
-    user_response = Mock()
-    user_response.json.return_value = {"login": "gibahjoe"}
-    membership_response = Mock(status_code=HTTPStatus.NOT_FOUND)
-    revoke_response = Mock()
-
-    with patch(
-        "application.blueprints.auth.views.oauth.github.authorize_access_token",
-        return_value=token,
-    ), patch(
-        "application.blueprints.auth.views.oauth.github.get",
-        return_value=user_response,
-    ), patch(
-        "application.blueprints.auth.views.requests.get",
-        return_value=membership_response,
-    ), patch(
-        "application.blueprints.auth.views.requests.delete",
-        return_value=revoke_response,
-    ) as delete:
-        response = client.get("/auth/authorize")
-
+def test_login_creates_staff_cookie_without_provider_tokens(oidc_app, provider):
+    client = oidc_app.test_client()
+    response = finish(client, begin(client, provider))
     assert response.status_code == 302
-    delete.assert_called_once_with(
-        f"{app.config['GITHUB_API_BASE_URL']}/applications/client-id/grant",
-        headers={"X-GitHub-Api-Version": "2022-11-28"},
-        params={"access_token": "token"},
-        auth=("client-id", "client-secret"),
-        timeout=10,
+    assert response.location == "/datamanager/"
+    cookie = client.get_cookie("session", domain="manage.example.test")
+    assert cookie.http_only and cookie.secure and cookie.same_site == "Lax"
+    stored = oidc_app.session_interface.get_signing_serializer(oidc_app).loads(
+        cookie.value
     )
+    assert stored["user"]["id"] == "staff-123"
+    assert stored["user"]["login"] == "person@planning.gov.uk"
+    assert stored["user"]["is_admin"] is False
+    assert stored["user"]["auth_provider"] == "internal-access"
+    assert 28790 < stored["user"]["expires_at"] - time.time() <= 28800
+    assert set(stored) == {"user", "_permanent"}
+    assert "token" not in json.dumps(stored)
+    with oidc_app.test_request_context(headers={"Cookie": f"session={cookie.value}"}):
+        from application.blueprints.auth.auth_token import get_auth_token
+
+        claims = jwt.decode(
+            get_auth_token(),
+            oidc_app.config["AUTH_JWT_PRIVATE_KEY"].public_key(),
+            algorithms=["RS256"],
+            audience="async",
+            issuer="manage",
+        )
+        assert claims["role"] == "staff"
+        assert claims["sub"] == "staff-123"
+        assert claims["auth_provider"] == "internal-access"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"iss": "https://wrong.test"},
+        {"aud": "another-client"},
+        {"nonce": "wrong"},
+        {"nonce": "wrong", "nonce_supported": False},
+        {"exp": 1},
+        {"sub": ""},
+        {"email_verified": False},
+        {"email_verified": "true"},
+        {"email": "person@example.org"},
+        {"email": "person@gov.uk.evil.test"},
+        {"email": None},
+    ],
+)
+def test_invalid_identity_never_creates_session(oidc_app, provider, claims):
+    provider["claims"] = claims
+    client = oidc_app.test_client()
+    response = finish(client, begin(client, provider))
+    assert response.status_code in (400, 403)
+    cookie = client.get_cookie("session", domain="manage.example.test")
+    assert cookie is None
+
+
+@pytest.mark.parametrize("problem", ["state", "signature", "missing_id_token"])
+def test_invalid_protocol_never_creates_session(oidc_app, provider, problem):
+    client = oidc_app.test_client()
+    state = begin(client, provider)
+    if problem == "state":
+        state = "wrong-state"
+    elif problem == "signature":
+        provider["key"] = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    else:
+        provider["missing_id_token"] = True
+    assert finish(client, state).status_code == 400
+    assert client.get_cookie("session", domain="manage.example.test") is None
+
+
+def test_login_failure_has_no_secret_details(oidc_app, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise requests.Timeout("secret-provider-token")
+
+    monkeypatch.setattr(requests.sessions.Session, "send", unavailable)
+    response = oidc_app.test_client().get("/auth/login", base_url=ORIGIN)
+    assert response.status_code == 503
+    assert b"secret-provider-token" not in response.data
+
+
+def test_unsafe_return_url_and_logout(oidc_app, provider):
+    client = oidc_app.test_client()
+    response = finish(client, begin(client, provider, "https://evil.test/"))
+    assert response.location == "/index" or response.location == "/"
+    response = client.get("/auth/logout", base_url=ORIGIN)
+    assert response.status_code == 302
+    assert client.get_cookie("session", domain="manage.example.test") is None
+
+
+@pytest.mark.parametrize("kind", ["github", "expired"])
+def test_old_or_expired_session_cannot_access_manage_or_issue_token(oidc_app, kind):
+    user = {"id": 123, "login": "old-admin", "is_admin": True}
+    if kind == "expired":
+        user.update(auth_provider="internal-access", expires_at=time.time() - 1)
+    serializer = oidc_app.session_interface.get_signing_serializer(oidc_app)
+    cookie = serializer.dumps({"user": user})
+    client = oidc_app.test_client()
+    client.set_cookie("session", cookie, domain="manage.example.test")
+    response = client.get("/datamanager/", base_url=ORIGIN)
+    assert response.status_code == 302
+    assert "/auth/login" in response.location
+    with oidc_app.test_request_context(headers={"Cookie": f"session={cookie}"}):
+        from application.blueprints.auth.auth_token import get_auth_token
+
+        assert get_auth_token() is None
+
+
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("INTERNAL_ACCESS_CLIENT_ID", ""),
+        ("INTERNAL_ACCESS_CLIENT_SECRET", ""),
+        ("INTERNAL_ACCESS_ISSUER", "http://identity.example.test"),
+        ("INTERNAL_ACCESS_ISSUER", "https://identity.example.test?other=true"),
+        ("INTERNAL_ACCESS_CALLBACK_URL", ""),
+        ("INTERNAL_ACCESS_CALLBACK_URL", "http://manage.example.test/auth/authorize"),
+        ("INTERNAL_ACCESS_CALLBACK_URL", "https://manage.example.test/wrong"),
+        (
+            "INTERNAL_ACCESS_CALLBACK_URL",
+            "https://manage.example.test/auth/authorize?next=evil",
+        ),
+    ],
+)
+def test_authenticated_startup_requires_valid_oidc_config(oidc_app, setting, value):
+    config = type("InvalidConfig", (), dict(oidc_app.config))
+    setattr(config, setting, value)
+    # create_app accepts either a PEM string or the already validated key only
+    # after configure_auth_signing_key; encode this fixture's key for startup.
+    config.AUTH_JWT_PRIVATE_KEY = base64.b64encode(
+        oidc_app.config["AUTH_JWT_PRIVATE_KEY"].private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+        )
+    ).decode()
+    with pytest.raises(ValueError, match="INTERNAL_ACCESS"):
+        create_app(config)
+
+
+def test_userinfo_must_match_id_token_subject(oidc_app, provider):
+    provider["profile"] = {"sub": "somebody-else"}
+    client = oidc_app.test_client()
+    assert finish(client, begin(client, provider)).status_code == 400
+    assert client.get_cookie("session", domain="manage.example.test") is None
+
+
+def test_cookie_is_shared_between_app_instances_and_expiry_does_not_slide(
+    oidc_app, provider, monkeypatch
+):
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    cookie = client.get_cookie("session", domain="manage.example.test").value
+    serializer = oidc_app.session_interface.get_signing_serializer(oidc_app)
+    expires_at = serializer.loads(cookie)["user"]["expires_at"]
+    config = type("OtherConfig", (), dict(oidc_app.config))
+    config.AUTH_JWT_PRIVATE_KEY = base64.b64encode(
+        oidc_app.config["AUTH_JWT_PRIVATE_KEY"].private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+        )
+    ).decode()
+    other_app = create_app(config)
+    other_client = other_app.test_client()
+    other_client.set_cookie("session", cookie, domain="manage.example.test")
+    response = other_client.get("/roadmap", base_url=ORIGIN)
+    assert response.status_code == 200
+    assert b"Signed in as Test Person" in response.data
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "Set-Cookie" not in response.headers
+    # A later cookie write cannot extend the separate absolute login deadline.
+    data = serializer.loads(cookie)
+    data["journey"] = "later edit"
+    other_client.set_cookie(
+        "session", serializer.dumps(data), domain="manage.example.test"
+    )
+    monkeypatch.setattr(
+        "application.blueprints.auth.auth_token.time.time", lambda: expires_at + 1
+    )
+    response = other_client.get("/datamanager/", base_url=ORIGIN)
+    assert response.status_code == 302
+    assert "/auth/login" in response.location
+
+
+def test_callback_replay_and_expired_transaction_are_rejected(oidc_app, provider):
+    client = oidc_app.test_client()
+    state = begin(client, provider)
+    finish(client, state)
+    assert finish(client, state).status_code == 400
+    state = begin(client, provider)
+    serializer = oidc_app.session_interface.get_signing_serializer(oidc_app)
+    cookie = client.get_cookie("session", domain="manage.example.test").value
+    data = serializer.loads(cookie)
+    data["oidc_started_at"] = time.time() - 601
+    client.set_cookie("session", serializer.dumps(data), domain="manage.example.test")
+    assert finish(client, state).status_code == 400
+
+
+@pytest.mark.parametrize("problem", ["userinfo_unavailable", "access_denied"])
+def test_callback_failure_clears_session_and_hides_provider_details(
+    oidc_app, provider, problem
+):
+    client = oidc_app.test_client()
+    state = begin(client, provider)
+    if problem == "userinfo_unavailable":
+        provider[problem] = True
+        response = finish(client, state)
+        assert response.status_code == 503
+    else:
+        response = client.get(
+            "/auth/authorize",
+            query_string={
+                "state": state,
+                "error": "access_denied",
+                "error_description": "private-provider-error",
+            },
+            base_url=ORIGIN,
+        )
+        assert response.status_code == 400
+    assert b"private-provider-error" not in response.data
+    assert client.get_cookie("session", domain="manage.example.test") is None

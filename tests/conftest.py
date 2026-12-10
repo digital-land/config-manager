@@ -1,4 +1,5 @@
 from unittest.mock import patch
+import time
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -41,9 +42,15 @@ def mock_dataset_typology():
 
 @pytest.fixture
 def logged_in_user(client):
-    """A GitHub session for journeys exercising authenticated API calls."""
+    """An Internal Access session for journeys exercising authenticated API calls."""
     with client.session_transaction() as sess:
-        sess["user"] = {"id": 123, "login": "test-user", "is_admin": False}
+        sess["user"] = {
+            "id": "123",
+            "login": "test-user",
+            "is_admin": False,
+            "auth_provider": "internal-access",
+            "expires_at": time.time() + 28800,
+        }
     yield
     with client.session_transaction() as sess:
         sess.pop("user", None)
