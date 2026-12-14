@@ -68,15 +68,29 @@ Return to the config-manager directory and run:
 `AUTHENTICATION_ON=false`. To develop the backend too, use the optional checkout
 steps above.
 
-To test out github app integration locally you need to set the following in a `.env` file:
+To test GitHub App repository operations locally, set the following in `.env`:
 
-    GITHUB_CLIENT_ID=[the id]
-    GITHUB_CLIENT_SECRET=[the secret]
     GITHUB_APP_ID=[github app id]
+    GITHUB_APP_INSTALLATION_ID=[installation id]
     GITHUB_APP_PRIVATE_KEY=[base64 encoded private key for github app]
-    CONFIG_BRANCH=[the config repo brach this app pushes to]
+    CONFIG_REPO_BRANCH=[the config repo branch this app pushes to]
 
 Speak to @ashimali about where to find the above
+
+### Authentication
+
+Sign-in uses Internal Access. Obtain a Manage client registration and approved
+callback URL from the service team, then configure:
+
+```dotenv
+INTERNAL_ACCESS_CLIENT_ID=<Manage client ID>
+INTERNAL_ACCESS_CLIENT_SECRET=<Manage client secret>
+INTERNAL_ACCESS_ISSUER=<issuer URL>
+INTERNAL_ACCESS_CALLBACK_URL=<registered callback URL>
+```
+
+Use a gitignored `.env` for local credentials and the deployment secret store for
+deployed environments. Keep the existing application, Async and GitHub App settings.
 
 
 ## Adding new python packages to the project

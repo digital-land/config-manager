@@ -59,6 +59,9 @@ def test_startup_loads_signing_key(key_size):
     class AuthConfig(TestConfig):
         AUTHENTICATION_ON = True
         AUTH_JWT_PRIVATE_KEY = encoded_key(key)
+        INTERNAL_ACCESS_CLIENT_ID = "test-client"
+        INTERNAL_ACCESS_CLIENT_SECRET = "test-secret"
+        INTERNAL_ACCESS_CALLBACK_URL = "https://manage.example.test/auth/authorize"
 
     app = create_app(AuthConfig)
     from application.blueprints.auth.auth_token import issue_auth_token

@@ -9,6 +9,24 @@ from flask import abort, current_app, has_request_context, session
 JWT_ISSUER = "manage"
 
 
+def current_user():
+    """Read the signed-cookie identity, independently of API token expiry."""
+    user = session.get("user")
+    if not isinstance(user, dict):
+        return None
+    expires_at = user.get("expires_at")
+    if (
+        user.get("auth_provider") != "internal-access"
+        or not isinstance(user.get("id"), str)
+        or not user["id"].strip()
+        or not user.get("login")
+        or not isinstance(expires_at, (int, float))
+        or not time.time() < expires_at
+    ):
+        return None
+    return user
+
+
 def _signing_key():
     key = current_app.config.get("AUTH_JWT_PRIVATE_KEY")
     if not key:
@@ -43,12 +61,12 @@ def get_auth_token():
     """Mint a fresh token for this API call; never use a cached browser JWT."""
     if not has_request_context():
         return None
-    user = session.get("user")
-    if not user or not user.get("id") or not user.get("login"):
+    user = current_user()
+    if not user:
         return None
     return issue_auth_token(
         subject=user["id"],
         username=user["login"],
-        role="admin" if user.get("is_admin") else "staff",
-        auth_provider="github",
+        role="staff",
+        auth_provider="internal-access",
     )

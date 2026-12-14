@@ -84,9 +84,13 @@ def create_app(config_filename):
     """
     app = Flask(__name__)
     app.config.from_object(config_filename)
-    from config.config import configure_auth_signing_key
+    from config.config import (
+        configure_auth_signing_key,
+        validate_internal_access_config,
+    )
 
     configure_auth_signing_key(app.config)
+    validate_internal_access_config(app.config)
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 10
 
     configure_logging(app)
@@ -165,28 +169,31 @@ def register_extensions(app):
     """
     Import and register flask extensions and initialize with app object
     """
-    from application.extensions import cache, db, migrate, oauth, talisman
+    from authlib.integrations.flask_client import OAuth
+    from application.extensions import cache, db, migrate, talisman
 
     cache.init_app(app)
 
     db.init_app(app)
     migrate.init_app(app)
-    oauth.init_app(app)
+    oauth = OAuth(app)
 
     from flask_sslify import SSLify
 
     sslify = SSLify(app, skips=["health"])  # noqa
 
     oauth.register(
-        name="github",
-        client_id=app.config["GITHUB_CLIENT_ID"],
-        client_secret=app.config["GITHUB_CLIENT_SECRET"],
-        access_token_url="https://github.com/login/oauth/access_token",
-        access_token_params=None,
-        authorize_url="https://github.com/login/oauth/authorize",
-        authorize_params=None,
-        api_base_url=f"{app.config['GITHUB_API_BASE_URL']}/",
-        client_kwargs={"scope": "user:email read:org"},
+        name="internal_access",
+        client_id=app.config["INTERNAL_ACCESS_CLIENT_ID"],
+        client_secret=app.config["INTERNAL_ACCESS_CLIENT_SECRET"],
+        server_metadata_url=app.config["INTERNAL_ACCESS_ISSUER"].rstrip("/")
+        + "/.well-known/openid-configuration",
+        client_kwargs={
+            "scope": "openid email profile",
+            "code_challenge_method": "S256",
+            "token_endpoint_auth_method": "client_secret_basic",
+            "default_timeout": 10,
+        },
     )
 
     if app.config["ENV"] == "production":

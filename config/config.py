@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import base64
 import os
+from datetime import timedelta
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
@@ -24,8 +26,17 @@ class Config:
         DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://")
     SQLALCHEMY_DATABASE_URI = DATABASE_URL
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID")
-    GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET")
+    INTERNAL_ACCESS_CLIENT_ID = os.getenv("INTERNAL_ACCESS_CLIENT_ID")
+    INTERNAL_ACCESS_CLIENT_SECRET = os.getenv("INTERNAL_ACCESS_CLIENT_SECRET")
+    INTERNAL_ACCESS_ISSUER = os.getenv(
+        "INTERNAL_ACCESS_ISSUER", "https://sso.service.security.gov.uk"
+    )
+    INTERNAL_ACCESS_CALLBACK_URL = os.getenv("INTERNAL_ACCESS_CALLBACK_URL")
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SECURE = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    PERMANENT_SESSION_LIFETIME = timedelta(hours=8)
+    SESSION_REFRESH_EACH_REQUEST = False
     GITHUB_APP_ID = os.getenv("GITHUB_APP_ID")
     GITHUB_APP_INSTALLATION_ID = os.getenv("GITHUB_APP_INSTALLATION_ID")
     GITHUB_APP_PRIVATE_KEY = base64.b64decode(
@@ -33,9 +44,6 @@ class Config:
     ).decode("utf-8")
     GITHUB_API_BASE_URL = os.getenv("GITHUB_API_BASE_URL", "https://api.github.com")
     GITHUB_ORG = os.getenv("GITHUB_ORG", "digital-land")
-    GITHUB_ADMIN_TEAM_SLUGS = os.getenv(
-        "GITHUB_ADMIN_TEAM_SLUGS", "manage-service-admins"
-    )
     SAFE_URLS = set(os.getenv("SAFE_URLS", "").split(","))
     S3_BUCKET_URL = (
         "https://digital-land-production-collection-dataset.s3.eu-west-2.amazonaws.com"
@@ -106,6 +114,7 @@ class DevelopmentConfig(Config):
     DEBUG = True
     ENV = "development"
     AUTHENTICATION_ON = False
+    SESSION_COOKIE_SECURE = False
     WTF_CSRF_ENABLED = False
     SAFE_URLS = {"localhost:5000"}
 
@@ -152,6 +161,38 @@ def configure_auth_signing_key(config):
             "unencrypted RSA private key in PEM format of at least 2048 bits"
         ) from None
     config["AUTH_JWT_PRIVATE_KEY"] = key
+
+
+def validate_internal_access_config(config):
+    if not config.get("AUTHENTICATION_ON", True):
+        return
+    for name in ("INTERNAL_ACCESS_CLIENT_ID", "INTERNAL_ACCESS_CLIENT_SECRET"):
+        if not config.get(name):
+            raise ValueError(f"{name} is required when authentication is enabled")
+    for name in ("INTERNAL_ACCESS_ISSUER", "INTERNAL_ACCESS_CALLBACK_URL"):
+        value = config.get(name) or ""
+        try:
+            url = urlsplit(value)
+            local_callback = (
+                name == "INTERNAL_ACCESS_CALLBACK_URL"
+                and config.get("ENV") in {"development", "test"}
+                and url.scheme == "http"
+                and url.hostname in {"localhost", "127.0.0.1"}
+            )
+            valid = (
+                bool(url.hostname)
+                and (url.scheme == "https" or local_callback)
+                and not (url.username or url.password or url.query or url.fragment)
+                and not any(c.isspace() for c in value)
+            )
+            if name == "INTERNAL_ACCESS_CALLBACK_URL":
+                valid = valid and url.path == "/auth/authorize"
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError(
+                f"{name} must be a valid HTTPS URL (callback path: /auth/authorize)"
+            )
 
 
 def get_request_api_endpoint():
