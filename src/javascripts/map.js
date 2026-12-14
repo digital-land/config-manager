@@ -508,14 +508,21 @@ function initMap() {
     const showPopup = (e) => {
       const feature = e.features[0];
       const { reference, name, entity } = feature.properties;
-      const lines = [
-        `<strong>Ref:</strong> ${reference}`,
-        entity ? `<strong>Entity:</strong> ${entity}` : null,
-        name || null,
-      ].filter(Boolean);
+      const content = document.createDocumentFragment();
+      const refLabel = document.createElement("strong");
+      refLabel.textContent = "Ref:";
+      content.append(refLabel, ` ${reference}`);
+      if (entity) {
+        const entityLabel = document.createElement("strong");
+        entityLabel.textContent = "Entity:";
+        content.append(document.createElement("br"), entityLabel, ` ${entity}`);
+      }
+      if (name) {
+        content.append(document.createElement("br"), name);
+      }
       new maplibregl.Popup()
         .setLngLat(e.lngLat)
-        .setHTML(lines.join("<br/>"))
+        .setDOMContent(content)
         .addTo(map);
     };
 
