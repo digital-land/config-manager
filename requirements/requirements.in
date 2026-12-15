@@ -10,6 +10,7 @@ Flask-Caching
 psycopg2-binary
 requests
 Authlib
+joserfc
 is-safe-url
 flask-talisman
 digital_land @ git+https://github.com/digital-land/pipeline.git#egg=digital-land

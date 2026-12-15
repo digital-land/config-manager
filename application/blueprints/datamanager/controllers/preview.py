@@ -13,6 +13,7 @@ from .request_meta import load_json_list
 from ..services.async_api import AsyncAPIError, is_processing
 from ..services.dataset import get_dataset_name
 from ..services.organisation import get_organisation_name
+from ..services.review import has_review
 from ..utils.csv_formats import (
     build_column_csv_preview,
     build_endpoint_csv_preview,
@@ -285,6 +286,7 @@ def handle_entities_preview(request_id, req):
     return render_template(
         "datamanager/entities_preview.html",
         request_id=request_id,
+        can_confirm=has_review("comparison", request_id),
         github_branch=github_branch,
         source_flow=source_flow,
         return_url=return_url,

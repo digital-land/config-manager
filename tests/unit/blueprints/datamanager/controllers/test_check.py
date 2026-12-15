@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from flask import session
 
 from application.blueprints.datamanager.controllers.check import (
     _issue_tasks,
@@ -367,7 +368,9 @@ def test_submission_gate_uses_task_severity(app, task, allowed):
     ), patch(
         f"{module}.render_template"
     ) as render:
+        session["reviewed_check"] = ["severity-test"]
         handle_check_results("severity-test", result)
+        assert ("severity-test" in session["reviewed_check"]) is allowed
     context = render.call_args.kwargs
     assert context["allow_add_data"] is allowed
     if task.get("severity") == "error" and task["task-source"] == "issue":

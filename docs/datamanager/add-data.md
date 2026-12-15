@@ -46,7 +46,7 @@ with an inline **column-mapping** UI. From here the operator can:
 
 - **Re-run the check** with corrected column mappings — `POST /check-results/<id>`
   (`handle_check_resubmit`) submits a new check request and redirects back to check-results.
-- **Proceed to Add data** — links to the add-data form.
+- **Proceed to Add data** with a CSRF-protected POST after a successful review.
 
 ### 3. Add-data form (`datamanager.add_data`, `controllers/form.py`)
 
@@ -55,8 +55,15 @@ with an inline **column-mapping** UI. From here the operator can:
 Both forms offer an optional **Authoritative organisation** when the source is not authoritative.
 Its choices use the same dataset provision list as the source organisation, validated on POST.
 The authoritative organisation must differ from the source organisation, or be left blank.
-These are held in `session["add_data_fields"]`; if they are already all present the form is skipped
-and submission happens directly. On submit, `_submit_add_data_preview` calls `submit_request` to
+The signed session holds these fields in `add_data_fields`. GET only displays the form.
+The check-results POST can reuse complete fields for the same check. The server
+records up to eight successful check and comparison decisions per stage in the
+login session, keyed by request ID. Reloading results clears the previous
+decision for that request. Failed or incomplete fetches block staff from
+saving changes and confirming. Skipping comparison because of
+dataset size still allows staff to continue.
+
+On submit, `_submit_add_data_preview` calls `submit_request` to
 create the **preview** request, records the config-branch baseline for the
 [stale-assessment guard](github-add.md#stale-assessment-guard) (`record_branch_baseline`), and
 redirects to check-transform.
@@ -85,8 +92,9 @@ endpoint being added is shown disabled and cannot be changed. `POST /check-trans
 ### 5. Entities preview (`datamanager.entities_preview`, `controllers/preview.py`)
 
 `GET /add-data/<request_id>/entities` renders `entities_preview.html`: a final review of the new
-entities, any old→new entity redirects, and the organisation summary. This is the confirmation
-point.
+entities, any old→new entity redirects, and the organisation summary. Staff can
+open a shared preview link directly. Confirmation requires a successful comparison
+or administrator override for that request in their own session.
 
 > **Platform vs lookup — a common confusion.** Check transform (step 4) decides what is "new" by
 > comparing the resource against the **platform API** (what is actually live). This preview decides
@@ -118,9 +126,9 @@ landing page). The `datamanager` before-request guard redirects to the landing p
 - **Two async requests per journey.** The dashboard submits a **check** request; the add-data form
   submits a separate **preview** request. They have different `request_id`s, and the URL switches
   from `/check-results/<id>` to `/check-transform/<id>` and `/add-data/<id>/…` accordingly.
-- **The add-data form can be skipped.** If `session["add_data_fields"]` already has every field
-  (`_has_all_add_data_fields`), the form is bypassed and the preview is submitted directly — so a
-  magic-link/prefilled journey can jump straight past step 3.
+- **Skipping the add-data form requires an explicit POST.** Set `use_saved=true` to submit
+  directly when `session["add_data_fields"]` contains all required fields for the same
+  reviewed check. A GET only displays the form, even when every field is prefilled.
 - **Re-running the check makes a new id.** Resubmitting with corrected column mappings
   (`handle_check_resubmit`) creates a *new* check request and redirects to its id; the old id is
   left behind.

@@ -5,6 +5,7 @@ from datetime import date, datetime
 from io import StringIO
 
 from flask import (
+    abort,
     current_app,
     jsonify,
     redirect,
@@ -14,7 +15,14 @@ from flask import (
     url_for,
 )
 
+from flask_wtf.csrf import ValidationError, validate_csrf
+
 from .request_meta import record_branch_baseline, record_source_flow
+from ..services.review import (
+    paging_settings_enabled,
+    permitted_parameters,
+    require_review,
+)
 from ..services.async_api import (
     AsyncAPIError,
     fetch_request,
@@ -34,12 +42,6 @@ from ..services.organisation import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _is_admin():
-    if not current_app.config.get("AUTHENTICATION_ON", True):
-        return True
-    return bool((session.get("user") or {}).get("is_admin"))
 
 
 def _organisation_display_name(org_code: str, org_values: list) -> str:
@@ -187,7 +189,7 @@ def handle_dashboard_get():
         org_values=org_values,
         form=form,
         errors=errors,
-        is_admin=_is_admin(),
+        is_admin=paging_settings_enabled(),
         request_id=request_id,
         is_magic_link_prefilled=bool(request_id),
     )
@@ -219,12 +221,16 @@ def handle_dashboard_add():
         form, org_values, errors, org_code_input
     )
     endpoint_parameters = {}
-    max_page_size_raw = form.get("max_page_size", "").strip()
-    page_size_raw = form.get("page_size", "").strip()
-    if max_page_size_raw.isdigit():
-        endpoint_parameters["max_page_size"] = int(max_page_size_raw)
-    if page_size_raw.isdigit():
-        endpoint_parameters["page_size"] = int(page_size_raw)
+    for key in ("max_page_size", "page_size"):
+        value = form.get(key, "").strip()
+        if not value:
+            continue
+        if not paging_settings_enabled():
+            abort(403, description="Only administrators can change paging settings.")
+        size = request.form.get(key, type=int)
+        if not value.isdecimal() or not size:
+            abort(400, description="Page size must be a positive integer.")
+        endpoint_parameters[key] = size
 
     day = (form.get("start_day") or "").strip()
     month = (form.get("start_month") or "").strip()
@@ -326,7 +332,7 @@ def handle_dashboard_add():
         org_values=org_values,
         form=form,
         errors=errors,
-        is_admin=_is_admin(),
+        is_admin=paging_settings_enabled(),
         is_magic_link_prefilled=bool(request_id),
         request_id=request_id,
     )
@@ -445,7 +451,10 @@ def _submit_add_data_preview(request_id, add_data_fields):
             if not add_data_fields.get("github_new", True)
             else None
         ),
-        "endpoint_parameters": check_params.get("endpoint_parameters") or None,
+        "endpoint_parameters": permitted_parameters(
+            check_params.get("endpoint_parameters")
+        )
+        or None,
     }
 
     preview_id = submit_request(params)
@@ -483,24 +492,27 @@ def _parse_start_date(start_date_str):
 
 
 def handle_add_data(request_id):
-    """
-    This will only show a form if required fields for add_data are not already in session.
-    Otherwise it will submit directly.
-    This is to allow for future use where the check tool can be jumped directly in.
-    """
+    """GET always displays the form. Only a reviewed POST can start a transform."""
     add_data_fields = session.get("add_data_fields", {})
     if add_data_fields.get("check_request_id") != request_id:
         add_data_fields = {}
 
-    # If all fields already set in session, submit directly — no form needed
-    if request.method == "GET" and _has_all_add_data_fields(add_data_fields):
-        return _submit_add_data_preview(request_id, add_data_fields)
+    use_saved = False
+    if request.method == "POST":
+        try:
+            validate_csrf(request.form.get("csrf_token"))
+        except ValidationError:
+            abort(400, description="Refresh the page and try again.")
+        require_review("check", request_id)
+        use_saved = request.form.get("use_saved") == "true"
+        if use_saved and _has_all_add_data_fields(add_data_fields):
+            return _submit_add_data_preview(request_id, add_data_fields)
 
     check_params = fetch_request(request_id).get("params", {})
     org_values = _get_org_values_for_dataset(check_params.get("dataset", ""))
 
     # GET — show the form pre-filled with whatever we have
-    if request.method == "GET":
+    if request.method == "GET" or use_saved:
         return render_template(
             "datamanager/add-data.html",
             request_id=request_id,

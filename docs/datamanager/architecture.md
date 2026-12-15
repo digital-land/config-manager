@@ -92,7 +92,9 @@ The router catches `ControllerError` and renders `datamanager/error.html` with `
 
 ### `services/` — External integration layer
 
-Each service owns one domain. Services are stateless functions (plus module-level caches where needed). They do not import from controllers or the router.
+Each service owns one domain. Most services are stateless functions (plus module-level caches where needed). They do not import from controllers or the router.
+
+`review.py` uses the signed Flask session to track approvals by stage and request ID and to check permissions for ingestion page sizes.
 
 #### `async_api.py`
 
@@ -218,8 +220,9 @@ the cache empty so the next page load retries.
 | entity count unavailable (`None`) | unaffected | suppressed | same as `PlatformEntitiesIncomplete` |
 | count over `_PLATFORM_ENTITY_LIMIT` | unaffected | suppressed | existing "dataset too large" inset text |
 
-Suppressed means `comparison_unavailable` is passed to the template: the entity table and
-its summary stat boxes do not render, and an inset message explains why. The transform and
+The template hides the entity table and summary boxes when a fetch fails
+(`comparison_unavailable`) or the dataset exceeds the limit (`platform_too_large`).
+Only a fetch failure requires an administrator override. The transform and
 issue log tables still render throughout.
 
 For `geography` datasets the map is built from the same two inputs, so it degrades with

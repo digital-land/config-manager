@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 import responses as rsps
 
+from tests.reviews import post_transform, reviewed_comparison
+
 ASYNC_BASE = "http://localhost:8000/requests"
 ISSUE_TYPE_URL = "https://datasette.planning.data.gov.uk/digital-land/issue_type.json"
 
@@ -308,14 +310,15 @@ class TestAddDataJourney:
                 "column_mapping": {"geom": "geometry"},
                 "github_new": True,
             }
-        response = client.get("/datamanager/add-data/check-id-2")
+        response = post_transform(client, "check-id-2")
         assert response.status_code == 302
         assert "check-transform/preview-id-1" in response.headers["Location"]
 
     # --- Step 6: Entities preview — 3 new entities, endpoint not in system ---
 
     @rsps.activate
-    def test_entities_preview_shows_3_new_entities(self, client):
+    def test_shared_preview_shows_entities_without_authorising_confirmation(self, app):
+        client = app.test_client()
         rsps.add(
             rsps.GET,
             f"{ASYNC_BASE}/preview-id-1",
@@ -327,6 +330,14 @@ class TestAddDataJourney:
         assert b"3" in response.data
         assert b"A4a-14-test" in response.data
         assert b"7010009611" in response.data
+        assert b"/datamanager/check-transform/preview-id-1" in response.data
+        assert b'id="confirm-form"' not in response.data
+        with patch(
+            "application.blueprints.datamanager.router.handle_add_data_confirm"
+        ) as confirm:
+            response = client.post("/datamanager/add-data/preview-id-1/confirm-async")
+            assert response.status_code == 403
+            confirm.assert_not_called()
 
     @rsps.activate
     def test_entities_preview_endpoint_not_in_system(self, client):
@@ -336,6 +347,8 @@ class TestAddDataJourney:
             json=ENTITIES_PREVIEW_COMPLETE,
             status=200,
         )
+        reviewed_comparison(client, "preview-id-1")
         response = client.get("/datamanager/add-data/preview-id-1/entities")
         assert response.status_code == 200
         assert b"No" in response.data  # endpoint_already_exists = "No"
+        assert b'id="confirm-form"' in response.data
