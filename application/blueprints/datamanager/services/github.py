@@ -135,6 +135,10 @@ _ALLOWED_BATCH_ASSIGN_ARTIFACT_NAMES = {
     _BATCH_ASSIGN_FALLBACK_ARTIFACT_NAME,
 }
 MAX_ARTIFACT_ARCHIVE_BYTES = 20 * 1024 * 1024
+ARTIFACT_TOO_LARGE = (
+    "This artifact or its CSV is 20 MB or larger. Download the ZIP from GitHub and extract the CSV. "
+    "Split the CSV if it exceeds 20 MB or 50,000 data rows. Upload one file at a time."
+)
 
 
 def _latest_artifact_named(access_token: str, name: str) -> dict | None:
@@ -237,10 +241,7 @@ def download_batch_assign_artifact(artifact_id: int) -> bytes:
         isinstance(archive_size, (int, float))
         and archive_size >= MAX_ARTIFACT_ARCHIVE_BYTES
     ):
-        raise GitHubArtifactError(
-            "This artifact is 20 MB or larger. Download it from GitHub and upload "
-            "the CSV instead."
-        )
+        raise GitHubArtifactError(ARTIFACT_TOO_LARGE)
 
     archive_url = f"{artifact_url}/zip"
     try:
@@ -256,10 +257,7 @@ def download_batch_assign_artifact(artifact_id: int) -> bytes:
             for chunk in download_response.iter_content(chunk_size=64 * 1024):
                 archive.write(chunk)
                 if archive.tell() >= MAX_ARTIFACT_ARCHIVE_BYTES:
-                    raise GitHubArtifactError(
-                        "This artifact is 20 MB or larger. Download it from GitHub and "
-                        "upload the CSV instead."
-                    )
+                    raise GitHubArtifactError(ARTIFACT_TOO_LARGE)
     except GitHubArtifactError:
         raise
     except requests.exceptions.RequestException as e:

@@ -54,7 +54,17 @@ If none of those exist, it lists `generated-files` instead. Selecting an artifac
 and imports its single `batch_assign_summary*.csv` file.
 
 If there are multiple .csv files contained in the single-source ZIP then they are processed individually and the summary .csv files are suffixed by an incremental integer.  Artifacts of 20 MB or more are not
-imported and are flagged for the operator to download and upload the CSV instead.
+imported directly. Download the ZIP and extract the CSV for manual upload.
+
+Manual uploads accept up to 20 MiB per CSV. Assign Entities reads at most 50,000
+data rows plus one row to detect overflow, including for files imported from
+GitHub. Split larger files before uploading and include the header in each file.
+The Add Data import accepts one data row.
+
+`services/csv_import.py` stores Assign Entities imports in the host's temporary
+directory. Cache reads and writes remove entries older than eight hours. Workers
+sharing that directory use a file lock and a combined limit of 100 files and
+100 MiB. When full, the cache rejects new imports and keeps existing sessions intact.
 
 #### Flagged resources: status and error codes
 

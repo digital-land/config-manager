@@ -254,6 +254,31 @@ COMPLETED_CHECK_RESULT = {
 }
 
 
+@pytest.mark.parametrize("name", ["Area A", 'Park "West" & <i>East</i>', "</script>"])
+def test_map_features_only_render_in_script_context(app, name):
+    from flask import render_template
+
+    features = [{"properties": {"reference": "R1", "entity": "100", "name": name}}]
+    with app.test_request_context():
+        html = render_template(
+            "datamanager/check-results.html",
+            result=COMPLETED_CHECK_RESULT,
+            request_id="map-test",
+            page_number=1,
+            converted_table={},
+            transformed_table={},
+            issue_log_table={},
+            geometries=features,
+            geometry_points=features,
+        )
+    assert 'id="map-container"' in html
+    assert "data-geometries" not in html
+    script = html.split("window.serverContext =", 1)[1].split("</script>", 1)[0]
+    for key in ("geometries", "geometryPoints"):
+        data = script.split(f"{key}:", 1)[1].lstrip()
+        assert json.JSONDecoder().raw_decode(data)[0] == features
+
+
 class TestCheckResultsIncompleteDetails:
     def test_incomplete_details_warns_instead_of_erroring(self, client):
         # check.py shares fetch_response_details with transform.py, so it has to

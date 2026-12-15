@@ -26,6 +26,14 @@ def client(app):
             yield client
 
 
+@pytest.fixture
+def csv_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "application.blueprints.datamanager.services.csv_import.CACHE_DIR",
+        tmp_path / "imports",
+    )
+
+
 @pytest.fixture(autouse=True)
 def mock_dataset_typology():
     """Prevent get_dataset_typology from making HTTP calls in tests.
