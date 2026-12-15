@@ -77,22 +77,6 @@ To test GitHub App repository operations locally, set the following in `.env`:
 
 Speak to @ashimali about where to find the above
 
-### Authentication
-
-Sign-in uses Internal Access. Obtain a Manage client registration and approved
-callback URL from the service team, then configure:
-
-```dotenv
-INTERNAL_ACCESS_CLIENT_ID=<Manage client ID>
-INTERNAL_ACCESS_CLIENT_SECRET=<Manage client secret>
-INTERNAL_ACCESS_ISSUER=<issuer URL>
-INTERNAL_ACCESS_CALLBACK_URL=<registered callback URL>
-```
-
-Use a gitignored `.env` for local credentials and the deployment secret store for
-deployed environments. Keep the existing application, Async and GitHub App settings.
-
-
 ## Adding new python packages to the project
 
 This project uses pip-tools to manage requirements files. [https://pypi.org/project/pip-tools/](https://pypi.org/project/pip-tools/)
