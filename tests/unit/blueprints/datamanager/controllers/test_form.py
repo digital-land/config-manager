@@ -2,12 +2,16 @@ import io
 import pytest
 from unittest.mock import patch
 
+from tests.reviews import post_transform, reviewed_check
+
 from application.blueprints.datamanager.services.async_api import AsyncAPIError
 
 from application.blueprints.datamanager.controllers.form import (
     _has_all_add_data_fields,
     _parse_start_date,
 )
+
+FORM = "application.blueprints.datamanager.controllers.form"
 
 
 class TestHasAllAddDataFields:
@@ -498,6 +502,28 @@ class TestHandleAddData:
         ):
             yield
 
+    def test_get_is_read_only_and_post_requires_token_and_matching_review(self, client):
+        url = "/datamanager/add-data/checked-id"
+        with client.session_transaction() as sess:
+            sess["add_data_fields"] = {
+                "check_request_id": "checked-id",
+                "documentation_url": "https://example.org/doc",
+                "licence": "ogl3",
+                "start_date": "2026-01-01",
+                "authoritative": True,
+                "github_new": True,
+            }
+        with patch(f"{FORM}.submit_request", return_value="new-id") as submit:
+            assert client.get(url).status_code == 200
+            assert client.post(url, data={"use_saved": "true"}).status_code == 400
+            other = reviewed_check(client, "other-id")
+            assert (
+                client.post(url, data={**other, "use_saved": "true"}).status_code == 403
+            )
+            submit.assert_not_called()
+            assert post_transform(client, "checked-id").status_code == 302
+            submit.assert_called_once()
+
     def test_get_with_no_session_renders_form(self, client):
         with client.session_transaction() as sess:
             sess.pop("add_data_fields", None)
@@ -523,6 +549,7 @@ class TestHandleAddData:
         response = client.post(
             "/datamanager/add-data/test-request-id",
             data={
+                **reviewed_check(client, "test-request-id"),
                 "documentation_url": "https://example.gov.uk/docs",
                 "licence": "ogl3",
                 "start_day": "1",
@@ -541,6 +568,7 @@ class TestHandleAddData:
         response = client.post(
             "/datamanager/add-data/test-request-id",
             data={
+                **reviewed_check(client, "test-request-id"),
                 "documentation_url": "",
                 "licence": "ogl3",
                 "authoritative": "yes",
@@ -559,6 +587,7 @@ class TestHandleAddData:
         response = client.post(
             "/datamanager/add-data/test-request-id",
             data={
+                **reviewed_check(client, "test-request-id"),
                 "documentation_url": "https://example.gov.uk/docs",
                 "licence": "ogl3",
                 "authoritative": "yes",
@@ -595,6 +624,7 @@ class TestHandleAddData:
             response = client.post(
                 "/datamanager/add-data/test-request-id",
                 data={
+                    **reviewed_check(client, "test-request-id"),
                     "documentation_url": "https://example.gov.uk/docs",
                     "licence": "ogl3",
                     "authoritative": "yes",
@@ -613,3 +643,17 @@ class TestHandleAddData:
         assert submitted_params["licence"] == "ogl3"
         assert submitted_params["start_date"] == "2024-06-01"
         assert submitted_params["organisation"] == "local-authority:ABC"
+
+
+@pytest.mark.parametrize("key", ["page_size", "max_page_size"])
+def test_page_size_permissions_and_range(client, logged_in_user, monkeypatch, app, key):
+    monkeypatch.setitem(app.config, "AUTHENTICATION_ON", True)
+    with patch(f"{FORM}.get_dataset_id", return_value="tree"), patch(
+        f"{FORM}.get_collection_id", return_value="tree"
+    ), patch(f"{FORM}._get_org_values_for_dataset", return_value=[]), patch(
+        f"{FORM}.submit_request"
+    ) as submit:
+        assert client.post("/datamanager/", data={key: "25"}).status_code == 403
+        with patch(f"{FORM}.paging_settings_enabled", return_value=True):
+            assert client.post("/datamanager/", data={key: "0"}).status_code == 400
+        submit.assert_not_called()

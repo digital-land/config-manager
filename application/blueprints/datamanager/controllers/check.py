@@ -8,6 +8,7 @@ from shapely.geometry import mapping
 
 from . import ControllerError
 from .transform import _point_feature, fetch_boundary_geojson
+from ..services.review import permitted_parameters, record_review
 from ..services.async_api import (
     AsyncAPIError,
     ResponseDetailsIncomplete,
@@ -140,6 +141,7 @@ def _issue_tasks(task_log):
 
 
 def handle_check_results(request_id, result):
+    record_review("check", request_id, False)
     # Extract org code
     organisation_code = result.get("params", {}).get("organisationName")
     dataset_id = result.get("params", {}).get("dataset")
@@ -327,6 +329,7 @@ def handle_check_results(request_id, result):
     if not allow_add_data:
         can_override = bool((session.get("user") or {}).get("is_admin"))
 
+    record_review("check", request_id, allow_add_data or can_override)
     return render_template(
         "datamanager/check-results.html",
         result=result,
@@ -410,7 +413,7 @@ def handle_check_resubmit(request_id):
         "column_mapping": column_mapping or None,
         "geom_type": params.get("geom_type"),
         "organisationName": params.get("organisationName"),
-        "endpoint_parameters": params.get("endpoint_parameters"),
+        "endpoint_parameters": permitted_parameters(params.get("endpoint_parameters")),
     }
 
     try:

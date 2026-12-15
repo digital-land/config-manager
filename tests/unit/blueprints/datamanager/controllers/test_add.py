@@ -1,6 +1,8 @@
 import re
 from unittest.mock import patch
 
+from tests.reviews import reviewed_comparison
+
 from application.blueprints.datamanager.services.github import (
     GitHubAppError,
     GitHubWorkflowError,
@@ -108,6 +110,7 @@ class TestEntitiesPreviewRoute:
 
 class TestAddDataConfirmRoute:
     def test_renders_success_when_workflow_triggered(self, client):
+        reviewed_comparison(client, "confirm-success-id")
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
@@ -125,6 +128,7 @@ class TestAddDataConfirmRoute:
         assert b"Add more data" in response.data
 
     def test_assign_entities_success_ignores_return_url(self, client):
+        reviewed_comparison(client, "confirm-assign-linkback")
         db.session.add(
             RequestMeta(
                 request_id="confirm-assign-linkback",
@@ -185,6 +189,7 @@ class TestAddDataConfirmRoute:
         ), patch(
             f"{_CONFIRM}.trigger_add_data_async_workflow"
         ) as trigger:
+            reviewed_comparison(client, "stale-id")
             response = client.post(
                 "/datamanager/add-data/stale-id/confirm-async",
                 data={"github_branch": "config-manager-update"},
@@ -203,6 +208,7 @@ class TestAddDataConfirmRoute:
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             side_effect=GitHubWorkflowError("GitHub App credentials not configured"),
         ):
+            reviewed_comparison(client, "confirm-error-id")
             response = client.post(
                 "/datamanager/add-data/confirm-error-id/confirm-async"
             )
@@ -216,6 +222,7 @@ class TestAddDataConfirmRoute:
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": True, "message": "Workflow triggered"},
         ) as trigger:
+            reviewed_comparison(client, "confirm-redirect-id")
             response = client.post(
                 "/datamanager/add-data/confirm-redirect-id/confirm-async"
             )
@@ -231,6 +238,7 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(f"{_CONFIRM}.trigger_add_data_async_workflow") as trigger:
+            reviewed_comparison(client, "idem-dispatched")
             response = client.post(
                 "/datamanager/add-data/idem-dispatched/confirm-async"
             )
@@ -247,6 +255,7 @@ class TestAddDataConfirmRoute:
             f"{_CONFIRM}.fetch_request",
             return_value={"params": {"collection": "local-plan"}},
         ), patch(f"{_CONFIRM}.trigger_add_data_async_workflow") as trigger:
+            reviewed_comparison(client, "no-baseline-id")
             response = client.post(
                 "/datamanager/add-data/no-baseline-id/confirm-async",
                 data={"github_branch": "config-manager-update"},
@@ -268,6 +277,7 @@ class TestAddDataConfirmRoute:
         ), patch(
             f"{_CONFIRM}.trigger_add_data_async_workflow"
         ) as trigger:
+            reviewed_comparison(client, "gh-error-id")
             response = client.post(
                 "/datamanager/add-data/gh-error-id/confirm-async",
                 data={"github_branch": "config-manager-update"},
@@ -299,6 +309,7 @@ class TestAddDataConfirmRoute:
         with patch(f"{_CONFIRM}.fetch_request", return_value=resp), patch(
             f"{_CONFIRM}.config_branch_changed_for_collection", return_value=False
         ), patch(f"{_CONFIRM}.trigger_add_data_async_workflow") as trigger:
+            reviewed_comparison(client, "clash-id")
             response = client.post(
                 "/datamanager/add-data/clash-id/confirm-async",
                 data={"github_branch": "config-manager-update"},
@@ -316,6 +327,7 @@ class TestAddDataConfirmRoute:
             f"{_CONFIRM}.trigger_add_data_async_workflow",
             return_value={"success": True, "message": "ok"},
         ) as trigger:
+            reviewed_comparison(client, "clash-id")
             response = client.post(
                 "/datamanager/add-data/clash-id/confirm-async",
                 data={
@@ -349,6 +361,7 @@ class TestAddDataConfirmRoute:
         with patch(f"{_CONFIRM}.fetch_request", return_value=resp), patch(
             f"{_CONFIRM}.config_branch_changed_for_collection", return_value=False
         ), patch(f"{_CONFIRM}.trigger_add_data_async_workflow") as trigger:
+            reviewed_comparison(client, "clash-nonadmin")
             response = client.post(
                 "/datamanager/add-data/clash-nonadmin/confirm-async",
                 data={
@@ -359,3 +372,14 @@ class TestAddDataConfirmRoute:
         assert response.status_code == 200
         assert b"5111300" in response.data
         trigger.assert_not_called()
+
+
+def test_comparison_is_required_for_the_same_request(client):
+    reviewed_comparison(client, "another-id")
+    assert (
+        client.post(
+            "/datamanager/add-data/checked-id/confirm-async", data={"override": "true"}
+        ).status_code
+        == 403
+    )
+    assert client.post("/assign-entities/check-results/checked-id").status_code == 403

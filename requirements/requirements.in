@@ -11,6 +11,7 @@ psycopg2-binary
 requests
 httpx
 Authlib
+joserfc
 is-safe-url
 flask-talisman
 digital_land @ git+https://github.com/digital-land/pipeline.git#egg=digital-land
