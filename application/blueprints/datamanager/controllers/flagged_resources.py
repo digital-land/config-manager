@@ -1,19 +1,16 @@
-import json
 import logging
-import tempfile
-import uuid
 import zipfile
 import zlib
 from datetime import datetime
 from fnmatch import fnmatch
 from io import BytesIO, StringIO
-from pathlib import Path
 
 import pandas as pd
 from flask import current_app, redirect, render_template, request, session, url_for
 
 from application.data_access.overview.digital_land_queries import get_resource
 
+from ..services import csv_import
 from . import ControllerError
 from .request_meta import record_branch_baseline, record_source_flow
 from .transform import handle_check_transform
@@ -26,6 +23,7 @@ from ..services.assign_entity_resources import (
 )
 from ..services.github import (
     GitHubAppError,
+    ARTIFACT_TOO_LARGE,
     GitHubArtifactError,
     MAX_ARTIFACT_ARCHIVE_BYTES,
     download_batch_assign_artifact,
@@ -43,7 +41,6 @@ REQUIRED_COLUMNS = [
     "message",
 ]
 
-_CACHE_DIR = Path(tempfile.gettempdir()) / "config-manager-flagged-resources"
 logger = logging.getLogger(__name__)
 
 # Codes a resource's batch-assign status can be 'blocked' for - the only status this page
@@ -133,29 +130,31 @@ def _validate_error_codes(df):
         raise ValueError("Rows with status 'blocked' must include an error_code")
 
 
-def _read_csv_upload(uploaded_file):
-    contents = uploaded_file.read()
-    if not contents:
+def _read_csv_upload(uploaded_file, limit=csv_import.MAX_FILE_BYTES):
+    try:
+        text = csv_import.read_upload(uploaded_file, limit)
+    except UnicodeDecodeError as exc:
+        raise ValueError("The file must be a UTF-8 encoded CSV.") from exc
+    if not text:
         raise ValueError("Upload a CSV file")
-
-    df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-    missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
-    if missing:
-        raise ValueError(f"Missing required columns: {', '.join(missing)}")
-
-    df = _normalise_frame(df[REQUIRED_COLUMNS])
-    if df.empty:
-        raise ValueError("No data found in CSV")
-    _validate_error_codes(df)
-    return df
+    return _read_csv_text(text)
 
 
 def _read_csv_text(csv_data):
     csv_data = (csv_data or "").strip()
     if not csv_data:
         raise ValueError("Enter CSV data")
-
-    df = pd.read_csv(StringIO(csv_data), dtype=str, keep_default_na=False)
+    df = pd.read_csv(
+        StringIO(csv_data),
+        dtype=str,
+        keep_default_na=False,
+        nrows=csv_import.MAX_ROWS + 1,
+        usecols=lambda col: col in REQUIRED_COLUMNS,
+    )
+    if len(df) > csv_import.MAX_ROWS:
+        raise ValueError(
+            f"Too many data rows. Maximum allowed is {csv_import.MAX_ROWS:,}."
+        )
     missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
     if missing:
         raise ValueError(f"Missing required columns: {', '.join(missing)}")
@@ -167,34 +166,8 @@ def _read_csv_text(csv_data):
     return df
 
 
-def _serialise_rows(df):
-    return df.to_dict(orient="records")
-
-
-def _store_rows(df):
-    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    previous_cache_key = session.get("flagged_resource_cache_key")
-    if previous_cache_key:
-        previous_cache_path = _CACHE_DIR / f"{previous_cache_key}.json"
-        if previous_cache_path.exists():
-            previous_cache_path.unlink()
-
-    cache_key = uuid.uuid4().hex
-    cache_path = _CACHE_DIR / f"{cache_key}.json"
-    cache_path.write_text(json.dumps(_serialise_rows(df)), encoding="utf-8")
-    session["flagged_resource_cache_key"] = cache_key
-
-
 def _frame_from_session():
-    cache_key = session.get("flagged_resource_cache_key")
-    rows = []
-    if cache_key:
-        cache_path = _CACHE_DIR / f"{cache_key}.json"
-        if cache_path.exists():
-            try:
-                rows = json.loads(cache_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                rows = []
+    rows = csv_import.load_rows()
     if not rows:
         return pd.DataFrame(columns=REQUIRED_COLUMNS)
     return _normalise_frame(pd.DataFrame(rows, columns=REQUIRED_COLUMNS))
@@ -536,10 +509,9 @@ def _read_artifact_csv(archive_bytes, csv_member=None):
 
         member = matching_files[0]
         if member.file_size >= MAX_ARTIFACT_ARCHIVE_BYTES:
-            raise ValueError(
-                "The CSV file in the artifact must be smaller than 20 MB. Please upload it manually"
-            )
-        return _read_csv_upload(BytesIO(archive.read(member)))
+            raise ValueError(ARTIFACT_TOO_LARGE)
+        with archive.open(member) as stream:
+            return _read_csv_upload(stream, MAX_ARTIFACT_ARCHIVE_BYTES)
     except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as e:
         raise ValueError("The GitHub artifact ZIP could not be read.") from e
     finally:
@@ -555,6 +527,7 @@ def _render_flagged_resources_start(errors=None, form=None, artifact_error=None)
         artifacts=artifacts,
         artifact_lookup_failed=artifact_lookup_failed,
         show_artifact_size=show_artifact_size,
+        artifact_size_error=ARTIFACT_TOO_LARGE,
         artifact_error=artifact_error,
     )
 
@@ -600,10 +573,10 @@ def handle_flagged_artifact_assign(artifact_id):
     try:
         archive_bytes = download_batch_assign_artifact(artifact_id)
         df = _read_artifact_csv(archive_bytes, request.form.get("csv_member"))
+        csv_import.store_rows(df.to_dict(orient="records"))
     except (GitHubArtifactError, ValueError) as e:
         return _render_flagged_resources_start(artifact_error=str(e))
 
-    _store_rows(df)
     return redirect(url_for("assign_entities.flagged_resources_summary"))
 
 
@@ -621,10 +594,10 @@ def handle_flagged_resources_import():
                 if has_upload
                 else _read_csv_text(csv_data)
             )
+            csv_import.store_rows(df.to_dict(orient="records"))
         except ValueError as e:
             errors["csv_data"] = str(e)
         else:
-            _store_rows(df)
             return redirect(url_for("assign_entities.flagged_resources_summary"))
 
     return render_template(

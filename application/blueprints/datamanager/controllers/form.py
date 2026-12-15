@@ -21,6 +21,7 @@ from ..services.async_api import (
     submit_request,
 )
 
+from ..services.csv_import import read_upload
 from ..services.dataset import (
     get_collection_id,
     get_dataset_id,
@@ -346,8 +347,8 @@ def handle_dashboard_add_import():
         uploaded_file = request.files.get("csv_file")
         if uploaded_file and uploaded_file.filename:
             try:
-                csv_data = uploaded_file.read().decode("utf-8").strip()
-            except Exception as e:
+                csv_data = read_upload(uploaded_file).strip()
+            except (UnicodeError, OSError) as e:
                 errors["csv_data"] = f"Could not read uploaded file: {str(e)}"
         else:
             csv_data = request.form.get("csv_data", "").strip()
@@ -355,14 +356,13 @@ def handle_dashboard_add_import():
         if mode == "parse" and not errors:
             try:
                 reader = csv.DictReader(StringIO(csv_data))
-                rows = list(reader)
+                parsed_data = next(reader, None)
 
-                if not rows:
+                if parsed_data is None:
                     errors["csv_data"] = "No data found in CSV"
-                elif len(rows) > 1:
+                elif next(reader, None) is not None:
                     errors["csv_data"] = "CSV should contain only one row of data"
                 else:
-                    parsed_data = rows[0]
                     required_fields = ["organisation", "pipelines", "endpoint-url"]
                     missing = [
                         f for f in required_fields if not parsed_data.get(f, "").strip()

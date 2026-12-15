@@ -15,6 +15,8 @@ from application.utils import utcnow
 from config.config import get_request_api_endpoint
 from application.blueprints.datamanager.services.github import GitHubArtifactError
 
+pytestmark = pytest.mark.usefixtures("csv_cache")
+
 ASYNC_BASE = f"{get_request_api_endpoint()}/requests"
 
 
@@ -167,7 +169,11 @@ def test_oversized_github_artifact_is_marked_for_client_side_error(client):
     assert response.status_code == 200
     assert b'data-artifact-too-large="true"' in response.data
     assert b'id="artifact-size-error"' in response.data
-    assert b"Download it from GitHub and upload the CSV instead." in response.data
+    assert (
+        b"Download the ZIP, extract the CSV and split it if needed before uploading."
+        in response.data
+    )
+    assert b"Split the CSV if it exceeds 20 MB or 50,000 data rows." in response.data
 
 
 def test_assign_entities_from_github_artifact_processes_compatible_csv(client):
@@ -243,10 +249,7 @@ def test_assign_entities_from_github_artifact_shows_download_error(client):
     ]
     with patch(
         "application.blueprints.datamanager.controllers.flagged_resources.download_batch_assign_artifact",
-        side_effect=GitHubArtifactError(
-            "This artifact is 20 MB or larger. Download it from GitHub and upload "
-            "the CSV instead."
-        ),
+        side_effect=GitHubArtifactError("That GitHub artifact has expired."),
     ), patch(
         "application.blueprints.datamanager.controllers.flagged_resources.get_latest_batch_assign_artifacts",
         return_value=artifacts,
@@ -254,8 +257,7 @@ def test_assign_entities_from_github_artifact_shows_download_error(client):
         response = client.post("/assign-entities/artifacts/123/assign")
 
     assert response.status_code == 200
-    assert b"This artifact is 20 MB or larger." in response.data
-    assert b"Download it from GitHub and upload the CSV instead." in response.data
+    assert b"That GitHub artifact has expired." in response.data
 
 
 def test_flagged_resources_import_page_loads(client):
@@ -266,8 +268,7 @@ def test_flagged_resources_import_page_loads(client):
     assert b"CSV format example" in response.data
     assert b"CSV data" in response.data
     assert (
-        b"Use the CSV file upload option if your CSV is larger than 10MB."
-        in response.data
+        b"upload a CSV file up to 20 MB with at most 50,000 data rows." in response.data
     )
 
 
