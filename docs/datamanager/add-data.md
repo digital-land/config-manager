@@ -70,8 +70,10 @@ latest status and latest log entry date — enriched from the `endpoint` table a
 `performance/reporting_historic_endpoints`). Each checkbox reflects the desired *retired* state:
 ticking an active endpoint retires it, unticking a currently-retired one unretires it; the
 endpoint being added is shown disabled and cannot be changed. `POST /check-transform/<id>`
-(`check_transform_post`, `router.py`) diffs the submission and stores `retire_endpoints` /
-`endpoints_to_unretire` on the `RequestMeta` row, then redirects to the entities preview.
+(`check_transform_post`, `router.py`) verifies the submitted list against the assessment
+and current retirement data before saving the changes on `RequestMeta`. Preview and
+confirmation repeat the eligibility check. The signed preview prevents confirming
+changes made in another tab.
 
 > **Scope has grown.** This page started as a home for optional pre-commit *actions* (notably
 > selecting endpoints to retire), but has since become a fully-fledged **comparison of the entities

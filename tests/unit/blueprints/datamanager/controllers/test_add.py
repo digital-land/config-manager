@@ -9,6 +9,8 @@ from application.db.models import AssignEntityResource, EntityClaim, RequestMeta
 from application.extensions import db
 from application.utils import utcnow
 
+from tests.assessments import completed, enrolled
+
 _CONFIRM = "application.blueprints.datamanager.controllers.confirm"
 
 PENDING_ADD_DATA_RESULT = {
@@ -111,12 +113,17 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
+            "application.blueprints.datamanager.controllers.confirm.fetch_request",
+            return_value=enrolled("confirm-success-id"),
+        ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": True, "message": "Workflow triggered"},
-        ):
+        ) as dispatch:
             response = client.post(
-                "/datamanager/add-data/confirm-success-id/confirm-async"
+                "/datamanager/add-data/confirm-success-id/confirm-async",
+                data={"github_branch": "other", "source_flow": "assign_entities"},
             )
+        assert dispatch.call_args.kwargs["github_branch"] is None
         assert response.status_code == 200
         assert (
             b"triggered" in response.data.lower() or b"success" in response.data.lower()
@@ -141,16 +148,18 @@ class TestAddDataConfirmRoute:
         ), patch(
             "application.blueprints.datamanager.controllers.confirm.fetch_request",
             return_value={
+                **completed("confirm-assign-linkback"),
                 "params": {
                     "collection": "tree",
                     "dataset": "tree",
                     "resource": "resource-a",
-                }
+                    "github_branch": "config-manager-update",
+                },
             },
         ), patch(
             "application.blueprints.datamanager.controllers.confirm.config_branch_changed_for_collection",
             return_value=False,
-        ):
+        ) as compared:
             response = client.post(
                 "/datamanager/add-data/confirm-assign-linkback/confirm-async",
                 data={
@@ -159,6 +168,7 @@ class TestAddDataConfirmRoute:
                 },
             )
         assert response.status_code == 200
+        compared.assert_called_once_with("base-sha", "config-manager-update", "tree")
         assert b'href="/assign-entities/resources"' in response.data
         assert b"Assign more entities" in response.data
         record = db.session.get(AssignEntityResource, ("resource-a", "tree", ""))
@@ -169,6 +179,7 @@ class TestAddDataConfirmRoute:
         db.session.add(
             RequestMeta(
                 request_id="stale-id",
+                source_flow="add_data",
                 branch_sha="base-sha",
                 check_request_id="my-check-id",
             )
@@ -181,7 +192,9 @@ class TestAddDataConfirmRoute:
             f"{_CONFIRM}.config_branch_changed_for_collection", return_value=True
         ), patch(
             f"{_CONFIRM}.fetch_request",
-            return_value={"params": {"collection": "conservation-area"}},
+            return_value=completed(
+                "stale-id", "conservation-area", "config-manager-update"
+            ),
         ), patch(
             f"{_CONFIRM}.trigger_add_data_async_workflow"
         ) as trigger:
@@ -200,6 +213,9 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
+            "application.blueprints.datamanager.controllers.confirm.fetch_request",
+            return_value=enrolled("confirm-error-id"),
+        ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             side_effect=GitHubWorkflowError("GitHub App credentials not configured"),
         ):
@@ -213,6 +229,9 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
+            "application.blueprints.datamanager.controllers.confirm.fetch_request",
+            return_value=enrolled("confirm-redirect-id"),
+        ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": True, "message": "Workflow triggered"},
         ) as trigger:
@@ -225,7 +244,11 @@ class TestAddDataConfirmRoute:
 
     def test_already_submitted_does_not_redispatch(self, client):
         db.session.add(
-            RequestMeta(request_id="idem-dispatched", dispatched_at=utcnow())
+            RequestMeta(
+                request_id="idem-dispatched",
+                source_flow="add_data",
+                dispatched_at=utcnow(),
+            )
         )
         db.session.commit()
         with client.session_transaction() as sess:
@@ -239,13 +262,17 @@ class TestAddDataConfirmRoute:
         trigger.assert_not_called()
 
     def test_blocks_when_no_baseline_on_shared_branch(self, client):
-        db.session.add(RequestMeta(request_id="no-baseline-id"))  # branch_sha is None
+        db.session.add(
+            RequestMeta(request_id="no-baseline-id", source_flow="add_data")
+        )  # branch_sha is None
         db.session.commit()
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
             f"{_CONFIRM}.fetch_request",
-            return_value={"params": {"collection": "local-plan"}},
+            return_value=completed(
+                "no-baseline-id", "local-plan", "config-manager-update"
+            ),
         ), patch(f"{_CONFIRM}.trigger_add_data_async_workflow") as trigger:
             response = client.post(
                 "/datamanager/add-data/no-baseline-id/confirm-async",
@@ -255,13 +282,19 @@ class TestAddDataConfirmRoute:
         trigger.assert_not_called()
 
     def test_blocks_on_github_error(self, client):
-        db.session.add(RequestMeta(request_id="gh-error-id", branch_sha="base-sha"))
+        db.session.add(
+            RequestMeta(
+                request_id="gh-error-id", source_flow="add_data", branch_sha="base-sha"
+            )
+        )
         db.session.commit()
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
             f"{_CONFIRM}.fetch_request",
-            return_value={"params": {"collection": "local-plan"}},
+            return_value=completed(
+                "gh-error-id", "local-plan", "config-manager-update"
+            ),
         ), patch(
             f"{_CONFIRM}.config_branch_changed_for_collection",
             side_effect=GitHubAppError("boom"),
@@ -276,7 +309,11 @@ class TestAddDataConfirmRoute:
         trigger.assert_not_called()
 
     def test_entity_clash_blocks_then_admin_override_dispatches(self, client):
-        db.session.add(RequestMeta(request_id="clash-id", branch_sha="base-sha"))
+        db.session.add(
+            RequestMeta(
+                request_id="clash-id", source_flow="add_data", branch_sha="base-sha"
+            )
+        )
         db.session.add(
             EntityClaim(
                 collection="local-plan",
@@ -287,7 +324,7 @@ class TestAddDataConfirmRoute:
         )
         db.session.commit()
         resp = {
-            "params": {"collection": "local-plan"},
+            **completed("clash-id", "local-plan", "config-manager-update"),
             "response": {
                 "data": {"pipeline-summary": {"new-entities": [{"entity": "5111260"}]}}
             },
@@ -327,7 +364,13 @@ class TestAddDataConfirmRoute:
         trigger.assert_called_once()
 
     def test_non_admin_override_flag_is_ignored(self, client):
-        db.session.add(RequestMeta(request_id="clash-nonadmin", branch_sha="base-sha"))
+        db.session.add(
+            RequestMeta(
+                request_id="clash-nonadmin",
+                source_flow="add_data",
+                branch_sha="base-sha",
+            )
+        )
         db.session.add(
             EntityClaim(
                 collection="local-plan",
@@ -338,7 +381,7 @@ class TestAddDataConfirmRoute:
         )
         db.session.commit()
         resp = {
-            "params": {"collection": "local-plan"},
+            **completed("clash-nonadmin", "local-plan", "config-manager-update"),
             "response": {
                 "data": {"pipeline-summary": {"new-entities": [{"entity": "5111300"}]}}
             },

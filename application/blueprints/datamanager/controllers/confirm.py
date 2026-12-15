@@ -7,17 +7,17 @@ GitHub workflow that appends the rows to the config branch. Shared by the add-da
 and assign-entities flows.
 """
 
+import hmac
 import logging
 
-from flask import render_template, session, url_for
-from sqlalchemy.exc import IntegrityError
+from flask import render_template, request, session, url_for
 
 from application.db.models import RequestMeta
 from application.extensions import db
 from application.utils import utcnow
 
 from . import ControllerError
-from .request_meta import load_json_list
+from .assessment import assessment_branch, selection_signature, validated_selection
 from ..services.async_api import AsyncAPIError, fetch_request
 from ..services.entity_claims import (
     claim_entities,
@@ -70,22 +70,6 @@ def _new_entity_numbers(req):
         except ValueError:
             continue
     return numbers
-
-
-def _ensure_request_meta(request_id):
-    """Get-or-create the RequestMeta row so the atomic dispatch gate has a row to
-    update. Concurrent inserts race on the primary key; the loser re-reads."""
-    meta = db.session.get(RequestMeta, request_id)
-    if meta is not None:
-        return meta
-    meta = RequestMeta(request_id=request_id)
-    db.session.add(meta)
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        meta = db.session.get(RequestMeta, request_id)
-    return meta
 
 
 def _release_dispatch(request_id):
@@ -142,42 +126,40 @@ def _render_entity_clash(
 
 def handle_add_data_confirm(
     request_id,
-    github_branch: str | None = None,
-    source_flow: str = "add_data",
     return_url: str | None = None,
     override: bool = False,
 ):
-    req = None
     request_meta = db.session.get(RequestMeta, request_id)
-    endpoints_to_retire = (
-        load_json_list(request_meta.endpoints_to_retire) if request_meta else []
-    )
-    endpoints_to_unretire = (
-        load_json_list(request_meta.endpoints_to_unretire) if request_meta else []
-    )
-
-    # first guard against a concurrent double-submit, should be relatively rare
-    if request_meta and request_meta.dispatched_at:
+    if not request_meta or request_meta.source_flow not in (
+        "add_data",
+        "assign_entities",
+    ):
+        raise ControllerError("This assessment was not created by Manage.")
+    source_flow = request_meta.source_flow
+    if request_meta.dispatched_at:
         return _render_already_submitted(source_flow, return_url)
 
-    # New-branch submissions don't touch a shared branch so no check needed.
-    if github_branch:
-        try:
-            req = fetch_request(request_id)
-        except AsyncAPIError as e:
-            logger.warning(
-                "Blocking confirm for %s: request fetch failed: %s", request_id, e
-            )
-            return _render_stale(
-                request_meta,
-                None,
-                github_branch,
-                source_flow,
-                return_url,
-                unverified=True,
-            )
+    try:
+        req = fetch_request(request_id)
+    except AsyncAPIError as exc:
+        raise ControllerError(
+            "Could not verify the assessment. Try again later."
+        ) from exc
 
-        collection = (req.get("params") or {}).get("collection")
+    github_branch = assessment_branch(request_id, req)
+    collection = req["params"]["collection"]
+    endpoints_to_retire, endpoints_to_unretire = validated_selection(req, request_meta)
+    signature = selection_signature(
+        request_id, endpoints_to_retire, endpoints_to_unretire
+    )
+    if not hmac.compare_digest(
+        request.form.get("endpoint_signature", "").encode(), signature.encode()
+    ):
+        raise ControllerError(
+            "The endpoint selection has changed. Review the preview again."
+        )
+
+    if github_branch:
         baseline_sha = request_meta.branch_sha if request_meta else None
 
         # Fail closed when we cannot verify the assessment is current.
@@ -274,7 +256,6 @@ def handle_add_data_confirm(
 
     # Atomic dispatch gate: only one POST can flip dispatched_at from NULL, so a
     # concurrent or retried confirm can't double-submit.
-    _ensure_request_meta(request_id)
     won_slot = (
         db.session.query(RequestMeta)
         .filter_by(request_id=request_id, dispatched_at=None)
@@ -303,15 +284,6 @@ def handle_add_data_confirm(
         raise ControllerError(f"Failed to trigger async workflow: {result['message']}")
 
     if source_flow == "assign_entities":
-        if req is None:
-            try:
-                req = fetch_request(request_id)
-            except AsyncAPIError as e:
-                logger.warning(
-                    "Workflow dispatched for %s, but resource status could not be recorded: %s",
-                    request_id,
-                    e,
-                )
         params = (req or {}).get("params") or {}
         resource = params.get("resource")
         dataset = params.get("dataset")

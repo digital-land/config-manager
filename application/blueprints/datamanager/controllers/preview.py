@@ -9,7 +9,7 @@ from application.db.models import RequestMeta
 from application.extensions import db
 
 from . import ControllerError
-from .request_meta import load_json_list
+from .assessment import selection_signature, validated_selection
 from ..services.async_api import AsyncAPIError, is_processing
 from ..services.dataset import get_dataset_name
 from ..services.organisation import get_organisation_name
@@ -238,12 +238,7 @@ def handle_entities_preview(request_id, req):
         return_url = url_for("datamanager.dashboard_get")
 
     # Retire endpoint details
-    endpoints_to_retire = (
-        load_json_list(request_meta.endpoints_to_retire) if request_meta else []
-    )
-    endpoints_to_unretire = (
-        load_json_list(request_meta.endpoints_to_unretire) if request_meta else []
-    )
+    endpoints_to_retire, endpoints_to_unretire = validated_selection(req, request_meta)
     old_entity_rows = pipeline_summary.get("old-entity") or []
     valid_old_entity_rows = [row for row in old_entity_rows if isinstance(row, dict)]
     old_entity_table_params = build_old_entity_redirect_table(valid_old_entity_rows)
@@ -285,6 +280,9 @@ def handle_entities_preview(request_id, req):
     return render_template(
         "datamanager/entities_preview.html",
         request_id=request_id,
+        endpoint_signature=selection_signature(
+            request_id, endpoints_to_retire, endpoints_to_unretire
+        ),
         github_branch=github_branch,
         source_flow=source_flow,
         return_url=return_url,

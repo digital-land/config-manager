@@ -15,6 +15,8 @@ from application.blueprints.datamanager.controllers.transform import (
     _paginate_entity_data,
 )
 
+from tests.assessments import completed, enrolled
+
 ASYNC_BASE = "http://localhost:8000/requests"
 
 RESPONSE_DETAILS_URL = "http://localhost:8000/requests/test-id/response-details"
@@ -199,6 +201,9 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
+            "application.blueprints.datamanager.controllers.confirm.fetch_request",
+            return_value=enrolled("confirm-int-success"),
+        ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": True, "message": "Workflow triggered"},
         ):
@@ -212,6 +217,9 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
+            "application.blueprints.datamanager.controllers.confirm.fetch_request",
+            return_value=enrolled("confirm-int-failure"),
+        ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": False, "message": "Dispatch rejected"},
         ):
@@ -229,6 +237,9 @@ class TestAddDataConfirmRoute:
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
         with patch(
+            "application.blueprints.datamanager.controllers.confirm.fetch_request",
+            return_value=enrolled("confirm-int-error"),
+        ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             side_effect=GitHubWorkflowError("credentials not configured"),
         ):
@@ -1137,13 +1148,35 @@ class TestCheckTransformPostRetireUnretire:
             rsps.GET,
             f"{ASYNC_BASE}/req-diff",
             json={
-                **COMPLETED_TRANSFORM_REQUEST,
-                "id": "req-diff",
-                "params": {"url": current_url},
+                **completed("req-diff"),
+                "params": {"url": current_url, "collection": "tree"},
+                "response": {
+                    "data": {
+                        "source-summary": {
+                            "existing_endpoint_for_organisation_dataset": [
+                                "hash-active",
+                                "hash-retired",
+                                current_hash,
+                            ]
+                        }
+                    }
+                },
             },
             status=200,
         )
 
+        db.session.add(RequestMeta(request_id="req-diff", source_flow="add_data"))
+        db.session.commit()
+        rsps.add(
+            rsps.GET,
+            client.application.config["DATASETTE_BASE_URL"] + "/endpoint.json",
+            json={
+                "rows": [
+                    {"endpoint": "hash-active"},
+                    {"endpoint": "hash-retired", "end_date": "2025-01-01"},
+                ]
+            },
+        )
         # active endpoint "hash-active" ticked -> retire
         # retired endpoint "hash-retired" left unticked -> unretire
         # current endpoint slipped into the checked list -> must be ignored
