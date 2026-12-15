@@ -43,6 +43,7 @@ from .controllers.confirm import handle_add_data_confirm
 from .controllers.preview import handle_entities_preview
 from .controllers.transform import handle_check_transform
 from .services.duplicates import parse_selected_redirects
+from .services.csv_import import limit_import_request
 from .services.async_api import (
     AsyncAPIError,
     fetch_request,
@@ -187,9 +188,7 @@ def dashboard_add():
 
 
 def dashboard_add_import():
-    if request.method == "POST":
-        logger.debug("Import POST data:")
-        logger.debug(json.dumps(request.form.to_dict(), indent=2))
+    limit_import_request()
     return handle_dashboard_add_import()
 
 
@@ -325,6 +324,7 @@ def flagged_resources_start():
 
 
 def flagged_resources_import():
+    limit_import_request()
     return handle_flagged_resources_import()
 
 

@@ -1,6 +1,11 @@
-from unittest.mock import patch, Mock
+import asyncio
+import socket
+from unittest.mock import patch
 
-import requests as requests_lib
+import httpx
+import pytest
+
+from application.blueprints.datamanager.services import doc_crawler as crawler
 
 from application.blueprints.datamanager.services.doc_crawler import (
     _hrefs_match,
@@ -62,17 +67,6 @@ class TestHrefsMatch:
         )
 
 
-def _mock_response(text="", status_code=200, raise_for=None):
-    resp = Mock()
-    resp.text = text
-    resp.status_code = status_code
-    if raise_for:
-        resp.raise_for_status.side_effect = raise_for
-    else:
-        resp.raise_for_status.return_value = None
-    return resp
-
-
 class TestCheckEndpointInDoc:
     """
     Covers the five accordion colour-logic scenarios:
@@ -104,10 +98,7 @@ class TestCheckEndpointInDoc:
         doc = "https://www.example.gov.uk/data/found/"
         ep = "https://maps.example.gov.uk/layer-found.geojson"
         html = f'<html><body><a href="{ep}">link</a></body></html>'
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            return_value=_mock_response(html),
-        ):
+        with patch.object(crawler, "_fetch_document", return_value=html):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is True
@@ -118,11 +109,10 @@ class TestCheckEndpointInDoc:
         """doc gov.uk + HTTP error → Orange (access error)"""
         doc = "https://www.example.gov.uk/data/access-error/"
         ep = "https://maps.example.gov.uk/layer-access-error.geojson"
-        exc = requests_lib.exceptions.RequestException("403 Forbidden")
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            side_effect=exc,
-        ):
+        exc = httpx.HTTPStatusError(
+            "Forbidden", request=httpx.Request("GET", doc), response=httpx.Response(403)
+        )
+        with patch.object(crawler, "_fetch_document", side_effect=exc):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is False
@@ -133,10 +123,7 @@ class TestCheckEndpointInDoc:
         """doc gov.uk + timeout → Orange (access error)"""
         doc = "https://www.example.gov.uk/data/timeout/"
         ep = "https://maps.example.gov.uk/layer-timeout.geojson"
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            side_effect=requests_lib.exceptions.Timeout(),
-        ):
+        with patch.object(crawler, "_fetch_document", side_effect=TimeoutError()):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is False
@@ -147,10 +134,7 @@ class TestCheckEndpointInDoc:
         doc = "https://www.example.gov.uk/data/not-found-govuk/"
         ep = "https://maps.example.gov.uk/layer-govuk-notfound.geojson"
         html = "<html><body><a href='https://other.example.gov.uk/unrelated'>x</a></body></html>"
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            return_value=_mock_response(html),
-        ):
+        with patch.object(crawler, "_fetch_document", return_value=html):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is False
@@ -163,10 +147,7 @@ class TestCheckEndpointInDoc:
         doc = "https://www.example.gov.uk/data/not-found-nongov/"
         ep = "https://services.arcgis.com/data/layer-nongov.geojson"
         html = "<html><body><a href='https://other.example.gov.uk/unrelated'>x</a></body></html>"
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            return_value=_mock_response(html),
-        ):
+        with patch.object(crawler, "_fetch_document", return_value=html):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is False
@@ -178,10 +159,7 @@ class TestCheckEndpointInDoc:
         doc = "https://www.council.org.uk/data/found/"
         ep = "https://maps.example.gov.uk/layer-nongov-doc-found.geojson"
         html = f'<html><body><a href="{ep}">link</a></body></html>'
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            return_value=_mock_response(html),
-        ):
+        with patch.object(crawler, "_fetch_document", return_value=html):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is True
@@ -193,12 +171,142 @@ class TestCheckEndpointInDoc:
         doc = "https://www.council.org.uk/data/not-found/"
         ep = "https://maps.example.gov.uk/layer-nongov-doc-notfound.geojson"
         html = "<html><body><a href='https://unrelated.org.uk/page'>x</a></body></html>"
-        with patch(
-            "application.blueprints.datamanager.services.doc_crawler.requests.get",
-            return_value=_mock_response(html),
-        ):
+        with patch.object(crawler, "_fetch_document", return_value=html):
             with app.app_context():
                 result = check_endpoint_in_doc(doc, ep)
         assert result["found"] is False
         assert result["error"] is None
         assert is_gov_uk_url(doc) is False
+
+
+PUBLIC = "93.184.216.34"
+
+
+def lookup(*addresses):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in addresses]
+
+
+def fetch(handler, *answers):
+    transport = httpx.MockTransport(handler)
+    with patch("socket.getaddrinfo", side_effect=answers), patch.object(
+        httpx.AsyncHTTPTransport, "handle_async_request", transport.handle_async_request
+    ):
+        return check_endpoint_in_doc.uncached(DOC_URL, ENDPOINT_URL)
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "::1", "169.254.1.2"])
+def test_rejects_nonpublic_and_mixed_answers(address):
+    def unexpected(request):
+        pytest.fail("No connection expected")
+
+    assert fetch(unexpected, lookup(PUBLIC, address))["error"]
+
+
+@pytest.mark.parametrize("target, allowed", [("127.0.0.1", False), (PUBLIC, True)])
+def test_redirect_rechecks_destination_and_pins_connection(target, allowed):
+    def respond(request):
+        assert set(request.extensions["timeout"].values()) == {
+            crawler._DOC_CRAWLER_TIMEOUT
+        }
+        assert request.url.host == PUBLIC
+        assert request.headers["host"] == "www.example.gov.uk"
+        assert request.extensions["sni_hostname"] == "www.example.gov.uk"
+        if request.url.path == "/data/":
+            return httpx.Response(302, headers={"Location": "/next"})
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(b'<a href="/server/rest/services/data.geojson">'),
+        )
+
+    result = fetch(respond, lookup(PUBLIC), lookup(target))
+    assert result["found"] is allowed
+    assert bool(result["error"]) is not allowed
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_connection_failure_tries_next_validated_address(error, monkeypatch):
+    monkeypatch.setattr(crawler, "_DOC_CRAWLER_TIMEOUT", 0.5)
+    attempts = []
+
+    async def respond(request):
+        attempts.append(request.url.host)
+        if len(attempts) == 1:
+            if error is httpx.ConnectTimeout:
+                # MockTransport does not enforce HTTPX's connect timeout.
+                await asyncio.sleep(request.extensions["timeout"]["connect"])
+            raise error("unreachable")
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    addresses = ["2606:4700:4700::1111", PUBLIC]
+    assert fetch(respond, lookup(*addresses))["error"] is None
+    assert attempts == addresses
+
+
+@pytest.mark.parametrize(
+    "target, domain, expected",
+    [
+        ("/data/next", "", "session=abc"),
+        ("/other", "", None),
+        ("http://www.example.gov.uk/data/next", "", None),
+        ("https://sub.www.example.gov.uk/data/next", "", None),
+        (
+            "https://maps.example.gov.uk/data/next",
+            "; Domain=example.gov.uk",
+            "session=abc",
+        ),
+        ("https://other.example.org/data/next", "", None),
+    ],
+)
+def test_redirect_cookie_scope_uses_original_url(target, domain, expected):
+    def respond(request):
+        if request.url.path == "/data/":
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": target,
+                    "Set-Cookie": f"session=abc; Secure; Path=/data/{domain}",
+                },
+            )
+        assert request.headers.get("cookie") == expected
+        return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
+
+    assert fetch(respond, lookup(PUBLIC), lookup(PUBLIC))["error"] is None
+
+
+def test_bounds_stream_before_parsing(monkeypatch):
+    monkeypatch.setattr(crawler, "_MAX_BYTES", 12)
+
+    class LargeBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"12345678"
+            yield b"12345678"
+            pytest.fail("Read past limit")
+
+    assert fetch(
+        lambda request: httpx.Response(200, stream=LargeBody()), lookup(PUBLIC)
+    )["error"]
+
+
+def test_rejects_unrequested_compression():
+    response = httpx.Response(
+        200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"")
+    )
+    assert fetch(lambda request: response, lookup(PUBLIC))["error"]
+
+
+def test_bounds_links(monkeypatch):
+    monkeypatch.setattr(crawler, "_MAX_LINKS", 1)
+    body = httpx.ByteStream(b'<a href="/one"><a href="/two">')
+    assert fetch(lambda request: httpx.Response(200, stream=body), lookup(PUBLIC))[
+        "error"
+    ]
+
+
+def test_deadline_includes_slow_responses(monkeypatch):
+    monkeypatch.setattr(crawler, "_DOC_CRAWLER_TIMEOUT", 0.05)
+
+    async def slow(request):
+        await asyncio.sleep(0.2)
+        return httpx.Response(200, stream=httpx.ByteStream(b""))
+
+    assert fetch(slow, lookup(PUBLIC))["error"] == "Request timed out"

@@ -9,6 +9,7 @@ Flask-Migrate
 Flask-Caching
 psycopg2-binary
 requests
+httpx
 Authlib
 is-safe-url
 flask-talisman
