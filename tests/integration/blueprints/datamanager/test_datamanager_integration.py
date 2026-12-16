@@ -1,7 +1,12 @@
 import json
 from unittest.mock import patch
 
+import pytest
 import responses as rsps
+
+from tests.reviews import reviewed_comparison
+from application.blueprints.datamanager import router
+from application.blueprints.datamanager.controllers import request_meta, transform
 
 from application.blueprints.datamanager.services.async_api import (
     ResponseDetailsIncomplete,
@@ -207,6 +212,7 @@ class TestAddDataConfirmRoute:
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": True, "message": "Workflow triggered"},
         ):
+            reviewed_comparison(client, "confirm-int-success")
             response = client.post(
                 "/datamanager/add-data/confirm-int-success/confirm-async"
             )
@@ -223,6 +229,7 @@ class TestAddDataConfirmRoute:
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             return_value={"success": False, "message": "Dispatch rejected"},
         ):
+            reviewed_comparison(client, "confirm-int-failure")
             response = client.post(
                 "/datamanager/add-data/confirm-int-failure/confirm-async"
             )
@@ -243,6 +250,7 @@ class TestAddDataConfirmRoute:
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
             side_effect=GitHubWorkflowError("credentials not configured"),
         ):
+            reviewed_comparison(client, "confirm-int-error")
             response = client.post(
                 "/datamanager/add-data/confirm-int-error/confirm-async"
             )
@@ -1182,6 +1190,7 @@ class TestCheckTransformPostRetireUnretire:
         # current endpoint slipped into the checked list -> must be ignored
         from werkzeug.datastructures import MultiDict
 
+        reviewed_comparison(client, "req-diff")
         response = client.post(
             "/datamanager/check-transform/req-diff",
             data=MultiDict(
@@ -1206,74 +1215,92 @@ class TestCheckTransformPostRetireUnretire:
 class TestCheckTransformFetchFailures:
     """The page still renders, but never shows a comparison built on partial data."""
 
+    @pytest.mark.parametrize(
+        "reload_result, admin, allowed",
+        [
+            ("none", False, True),
+            ("platform", False, False),
+            ("details", False, False),
+            ("details", True, True),
+            ("large", False, True),
+        ],
+    )
     @rsps.activate
-    def test_platform_fetch_failure_warns_and_suppresses_comparison(self, client):
+    def test_review_after_reload(self, app, reload_result, admin, allowed):
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["user"] = {"is_admin": admin}
+
+        request_id = "platform-fail-id"
+        with app.app_context():
+            request_meta.record_source_flow(request_id, "add_data")
+        url = f"/datamanager/check-transform/{request_id}"
+        confirm = f"/datamanager/add-data/{request_id}/confirm-async"
         rsps.add(
             rsps.GET,
-            f"{ASYNC_BASE}/platform-fail-id",
-            json={**COMPLETED_TRANSFORM_REQUEST, "id": "platform-fail-id"},
-            status=200,
+            f"{ASYNC_BASE}/{request_id}",
+            json={
+                **COMPLETED_TRANSFORM_REQUEST,
+                "id": request_id,
+                "type": "add_data",
+                "params": {
+                    **COMPLETED_TRANSFORM_REQUEST["params"],
+                    "collection": "conservation-area",
+                    "url": "https://example.org/data.csv",
+                },
+            },
         )
-        _add_response_details(
-            f"{ASYNC_BASE}/platform-fail-id/response-details", RESPONSE_DETAILS
-        )
-        with patch(
-            "application.blueprints.datamanager.controllers.transform.get_organisation_name",
-            return_value="Test Org",
-        ), patch(
-            "application.blueprints.datamanager.controllers.transform.get_dataset_name",
-            return_value="Conservation Area",
-        ), patch(
-            "application.blueprints.datamanager.controllers.transform.get_org_entity",
-            return_value=400,
-        ), patch(
-            "application.blueprints.datamanager.controllers"
-            ".transform.get_entity_count_for_organisation_and_dataset",
-            return_value=900,
-        ), patch(
-            "application.blueprints.datamanager.controllers"
-            ".transform.get_entities_for_organisation_and_dataset",
-            side_effect=PlatformEntitiesIncomplete("page 2 failed"),
-        ):
-            response = client.get("/datamanager/check-transform/platform-fail-id")
+        with patch.object(
+            transform, "get_organisation_name", return_value="Test Org"
+        ), patch.object(
+            transform, "get_dataset_name", return_value="Conservation Area"
+        ), patch.object(
+            transform, "get_org_entity", return_value=400
+        ), patch.object(
+            transform, "get_entity_count_for_organisation_and_dataset", return_value=1
+        ) as count, patch.object(
+            transform,
+            "get_entities_for_organisation_and_dataset",
+            return_value=[{"entity": 100, "name": "Area A"}],
+        ) as entities, patch.object(
+            transform, "fetch_response_details", return_value=(RESPONSE_DETAILS, 2)
+        ) as details:
+            initial = client.get(url)
+            assert initial.status_code == 200
+            assert b"app-stat-box" in initial.data
+            with client.session_transaction() as sess:
+                assert request_id in sess["reviewed_comparison"]
 
-        assert response.status_code == 200
-        assert b"platform data could not be fetched" in response.data
-        assert b"Reload to try again" in response.data
-        # The comparison and its summary counts must not render.
-        assert b"app-stat-box" not in response.data
+            if reload_result == "platform":
+                entities.side_effect = PlatformEntitiesIncomplete("page 2 failed")
+            elif reload_result == "details":
+                details.side_effect = ResponseDetailsIncomplete(
+                    "page 3 failed", partial=RESPONSE_DETAILS
+                )
+            elif reload_result == "large":
+                count.return_value = transform._PLATFORM_ENTITY_LIMIT + 1
+            if reload_result != "none":
+                response = client.get(url)
+                assert response.status_code == 200
+                assert b"app-stat-box" not in response.data
+                if reload_result == "large":
+                    assert b"disabled for datasets this large" in response.data
+                    assert b"not authorised to continue" not in response.data
+                    assert entities.call_count == 1
+                else:
+                    assert b"Reload to try again" in response.data
+                if reload_result == "platform":
+                    assert b"platform data could not be fetched" in response.data
+                if reload_result == "details":
+                    assert b"transformed data could not be fetched" in response.data
+                    assert b"Area A" in response.data
 
-    @rsps.activate
-    def test_incomplete_details_warns_and_still_shows_the_rows_it_has(self, client):
-        rsps.add(
-            rsps.GET,
-            f"{ASYNC_BASE}/details-fail-id",
-            json={**COMPLETED_TRANSFORM_REQUEST, "id": "details-fail-id"},
-            status=200,
-        )
-        with patch(
-            "application.blueprints.datamanager.controllers.transform.get_organisation_name",
-            return_value="Test Org",
-        ), patch(
-            "application.blueprints.datamanager.controllers.transform.get_dataset_name",
-            return_value="Conservation Area",
-        ), patch(
-            "application.blueprints.datamanager.controllers.transform.get_org_entity",
-            return_value=None,
-        ), patch(
-            "application.blueprints.datamanager.controllers.transform.fetch_response_details",
-            side_effect=ResponseDetailsIncomplete(
-                "page 3 failed", partial=RESPONSE_DETAILS
-            ),
-        ):
-            response = client.get("/datamanager/check-transform/details-fail-id")
-
-        assert response.status_code == 200
-        assert b"transformed data could not be fetched" in response.data
-        assert b"Reload to try again" in response.data
-        assert b"app-stat-box" not in response.data
-        # The partial rows carried on the exception are still rendered.
-        assert b"Area A" in response.data
+        with patch.object(
+            router, "handle_add_data_confirm", return_value="confirmed"
+        ) as dispatch:
+            assert client.post(url).status_code == (302 if allowed else 403)
+            assert client.post(confirm).status_code == (200 if allowed else 403)
+            assert dispatch.called is allowed
 
 
 class TestComparisonUnavailableOverride:

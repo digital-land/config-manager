@@ -13,6 +13,7 @@ from .assessment import selection_signature, validated_selection
 from ..services.async_api import AsyncAPIError, is_processing
 from ..services.dataset import get_dataset_name
 from ..services.organisation import get_organisation_name
+from ..services.review import has_review
 from ..utils.csv_formats import (
     build_column_csv_preview,
     build_endpoint_csv_preview,
@@ -283,6 +284,7 @@ def handle_entities_preview(request_id, req):
         endpoint_signature=selection_signature(
             request_id, endpoints_to_retire, endpoints_to_unretire
         ),
+        can_confirm=has_review("comparison", request_id),
         github_branch=github_branch,
         source_flow=source_flow,
         return_url=return_url,

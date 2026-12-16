@@ -2,6 +2,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.reviews import post_transform
+
 from application.blueprints.datamanager.controllers.preview import (
     _build_entity_organisation_summary,
 )
@@ -40,6 +42,12 @@ def form_services(client):
         yield submit
 
 
+def post_form(client, url, data):
+    if url == "/datamanager/":
+        return client.post(url, data=data)
+    return post_transform(client, "check-id", **data)
+
+
 def form_data(authoritative="no", owner=OWNER):
     return {
         "dataset": "Conservation area",
@@ -70,12 +78,12 @@ def test_owner_reaches_preview_without_changing_source(
     client, form_services, authoritative, owner, expected, initial
 ):
     url = "/datamanager/" if initial else "/datamanager/add-data/check-id"
-    response = client.post(url, data=form_data(authoritative, owner))
+    response = post_form(client, url, form_data(authoritative, owner))
     assert response.status_code == 302
     if initial:
         # The check uses the source; the owner is bound to the returned check ID.
         assert form_services.call_args.args[0]["organisationName"] == SOURCE
-        response = client.get("/datamanager/add-data/new-request")
+        response = post_transform(client, "new-request")
         assert response.status_code == 302
     params = form_services.call_args.args[0]
     assert params["authoritative_organisation"] == expected
@@ -86,7 +94,7 @@ def test_owner_reaches_preview_without_changing_source(
 def test_other_check_does_not_reuse_owner(client, form_services):
     client.post("/datamanager/", data=form_data())
     form_services.reset_mock()
-    response = client.get("/datamanager/add-data/other-check")
+    response = post_transform(client, "other-check")
     assert response.status_code == 200
     assert f'value="{OWNER}" selected'.encode() not in response.data
     form_services.assert_not_called()
@@ -105,14 +113,12 @@ def test_preview_revalidates_owner_against_check(client, form_services, invalid)
         f"{FORM}._get_org_values_for_dataset",
         side_effect=lambda dataset: ORGS if dataset == "conservation-area" else [],
     ):
-        response = client.get("/datamanager/add-data/new-request")
+        response = post_transform(client, "new-request")
     assert response.status_code == 200
     assert b"Select an authoritative organisation" in response.data
     form_services.assert_not_called()
     # A corrected POST must be processed even when session fields are complete.
-    response = client.post(
-        "/datamanager/add-data/new-request", data=form_data(owner="")
-    )
+    response = post_transform(client, "new-request", **form_data(owner=""))
     assert response.status_code == 302
     assert form_services.call_args.args[0]["authoritative_organisation"] is None
 
@@ -127,7 +133,7 @@ def test_recheck_only_transfers_its_own_form_data(client, form_services, origina
         response = client.post(f"/datamanager/check-results/{original_id}")
     assert response.status_code == 302
     form_services.reset_mock()
-    response = client.get("/datamanager/add-data/rechecked-id")
+    response = post_transform(client, "rechecked-id")
     if original_id == "new-request":
         assert response.status_code == 302
         assert form_services.call_args.args[0]["authoritative_organisation"] == OWNER
@@ -138,7 +144,7 @@ def test_recheck_only_transfers_its_own_form_data(client, form_services, origina
 
 @pytest.mark.parametrize("url", ["/datamanager/", "/datamanager/add-data/check-id"])
 def test_unprovisioned_owner_rejected(client, form_services, url):
-    response = client.post(url, data=form_data(owner="local-authority:OTHER"))
+    response = post_form(client, url, form_data(owner="local-authority:OTHER"))
     assert response.status_code == 200
     assert (
         b"Select an authoritative organisation that can provide this dataset"
@@ -153,7 +159,7 @@ def test_source_cannot_be_selected_as_owner(client, form_services, url):
     if url != "/datamanager/":
         # The fallback form must use the source from the check, not a posted value.
         data["organisation"] = OWNER
-    response = client.post(url, data=data)
+    response = post_form(client, url, data)
     assert response.status_code == 200
     assert (
         response.data.count(

@@ -18,6 +18,7 @@ from ..services.async_api import (
 from ..services.dataset import get_dataset_name, get_dataset_typology
 from ..services.duplicates import REDIRECT_STATUSES
 from ..services.organisation import get_org_entity, get_organisation_name
+from ..services.review import record_review
 from ..services.doc_crawler import check_endpoint_in_doc, is_gov_uk_url
 from ..services.endpoint import (
     get_endpoint_log_summary_for_hashes,
@@ -906,6 +907,7 @@ def handle_check_transform(
     Shows a loading page while the async job is still running, and the full
     transformed data once it completes.
     """
+    record_review("comparison", request_id, False)
     params = req.get("params") or {}
     organisation_code = params.get("organisationName") or params.get("organisation", "")
     excluded_references = params.get("excluded_references")
@@ -1042,6 +1044,7 @@ def handle_check_transform(
     doc_is_gov_uk = is_gov_uk_url(documentation_url)
     endpoint_is_gov_uk = is_gov_uk_url(endpoint_url)
 
+    record_review("comparison", request_id, not comparison_unavailable or can_override)
     return render_template(
         template_name,
         authoritative_organisation=authoritative_organisation,

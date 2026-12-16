@@ -11,6 +11,7 @@ from flask import (
     session,
 )
 from sqlalchemy.exc import SQLAlchemyError
+from flask_wtf.csrf import generate_csrf
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from application.blueprints.base.views import ADD_DATA_LOCK, ASSIGN_ENTITIES_LOCK
@@ -42,6 +43,7 @@ from .controllers.check import (
 from .controllers.confirm import handle_add_data_confirm
 from .controllers.preview import handle_entities_preview
 from .controllers.transform import handle_check_transform
+from .services.review import require_review
 from .services.duplicates import parse_selected_redirects
 from .services.csv_import import limit_import_request
 from .services.async_api import (
@@ -69,6 +71,7 @@ logger = logging.getLogger(__name__)
 
 datamanager_bp.errorhandler(Exception)(handle_error)
 datamanager_bp.context_processor(inject_now)
+datamanager_bp.add_app_template_global(generate_csrf, "csrf_token")
 assign_entities_bp.errorhandler(Exception)(handle_error)
 assign_entities_bp.context_processor(inject_now)
 
@@ -172,6 +175,17 @@ def assign_entities_require_login():
         return login_response
 
     return _require_assign_entities_unlocked()
+
+
+@datamanager_bp.before_request
+@assign_entities_bp.before_request
+def require_comparison():
+    if request.endpoint in {
+        "datamanager.check_transform_post",
+        "datamanager.add_data_confirm_async",
+        "assign_entities.flagged_resource_detail_post",
+    }:
+        require_review("comparison", request.view_args["request_id"])
 
 
 # TODO: remove these view functions and move logic entirely into controllers

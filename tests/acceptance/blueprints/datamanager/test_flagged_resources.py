@@ -5,6 +5,8 @@ from datetime import datetime
 from io import BytesIO
 from unittest.mock import patch
 
+from tests.reviews import reviewed_comparison
+
 import pytest
 import responses as rsps
 
@@ -389,6 +391,8 @@ def test_add_data_lock_does_not_block_assign_entities_preview(client):
         _clear_locks_and_meta("assign-preview-1")
 
     assert response.status_code == 200
+    assert b"/assign-entities/check-results/assign-preview-1" in response.data
+    assert b'id="confirm-form"' not in response.data
 
 
 @rsps.activate
@@ -1236,6 +1240,7 @@ def test_assign_entities_check_results_shows_dynamic_field_based_dedup(
 
 def test_assign_entities_check_results_post_continues_without_storing_redirects(client):
     request_id = "assign-post-id"
+    reviewed_comparison(client, request_id)
     with patch(
         "application.blueprints.datamanager.router.fetch_request",
         return_value={
@@ -1290,6 +1295,7 @@ def test_assign_entities_check_results_post_continues_without_storing_redirects(
 
 def test_assign_entities_check_results_post_resubmits_changed_entity_selection(client):
     request_id = "assign-selection-id"
+    reviewed_comparison(client, request_id)
     selected_value = "ref-2"
     selected_redirect = json.dumps(
         {
@@ -1400,6 +1406,7 @@ def test_assign_entities_check_results_post_continues_for_unchanged_entity_selec
     client,
 ):
     request_id = "assign-unchanged-id"
+    reviewed_comparison(client, request_id)
     selected_values = ["ref-1", "ref-2"]
     with patch(
         "application.blueprints.datamanager.router.fetch_request",
@@ -1447,6 +1454,7 @@ def test_assign_entities_check_results_post_resubmits_changed_redirect_selection
     client,
 ):
     request_id = "assign-redirect-selection-id"
+    reviewed_comparison(client, request_id)
     selected_values = ["ref-1", "ref-2"]
     selected_redirect = json.dumps(
         {
