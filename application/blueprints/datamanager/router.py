@@ -17,7 +17,6 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from application.blueprints.base.views import ADD_DATA_LOCK, ASSIGN_ENTITIES_LOCK
 from application.db.models import RequestMeta, ServiceLock
 from application.extensions import db
-from application.utils import compute_hash
 
 from .controllers.form import (
     handle_dashboard_get,
@@ -36,6 +35,7 @@ from .controllers.flagged_resources import (
     handle_flagged_resources_summary,
 )
 from .controllers import ControllerError
+from .controllers.assessment import assessment_branch, endpoint_changes
 from .controllers.check import (
     handle_check_results,
     handle_check_resubmit,
@@ -288,42 +288,31 @@ def check_transform(request_id):
 
 def check_transform_post(request_id):
     """Store selected endpoints to retire/unretire from the transform page."""
-    checked = request.form.getlist("retire_endpoints")
-    presented = request.form.getlist("presented_endpoints")
-    currently_retired = request.form.getlist("currently_retired")
-
-    # Never allow the endpoint being added (already in the CSV) to be changed,
-    current_hash = _current_endpoint_hash(request_id)
-    presented = [h for h in presented if h != current_hash]
-
-    # to_retire = presented and checked and not currently retired → newly retiring
-    # to_unretire = currently retired and presented and now unchecked → unretiring
-    to_retire = [h for h in presented if h in checked and h not in currently_retired]
-    to_unretire = [h for h in currently_retired if h in presented and h not in checked]
-
-    meta = db.session.get(RequestMeta, request_id)
-    if meta is None:
-        meta = RequestMeta(
-            request_id=request_id,
-            endpoints_to_retire=json.dumps(to_retire),
-            endpoints_to_unretire=json.dumps(to_unretire),
-        )
-        db.session.add(meta)
-    else:
-        meta.endpoints_to_retire = json.dumps(to_retire)
-        meta.endpoints_to_unretire = json.dumps(to_unretire)
-    db.session.commit()
-    return redirect(url_for("datamanager.entities_preview", request_id=request_id))
-
-
-def _current_endpoint_hash(request_id):
-    """sha256 of the endpoint URL being added, or None if it can't be resolved."""
     try:
         req = fetch_request(request_id)
-    except AsyncAPIError:
-        return None
-    url = (req.get("params") or {}).get("url", "")
-    return compute_hash(url) if url else None
+        assessment_branch(request_id, req)
+        retire, restore = endpoint_changes(req, request.form)
+    except (AsyncAPIError, ControllerError) as exc:
+        return render_template("datamanager/error.html", message=str(exc)), 409
+    updated = (
+        db.session.query(RequestMeta)
+        .filter_by(request_id=request_id, source_flow="add_data", dispatched_at=None)
+        .update(
+            {
+                "endpoints_to_retire": json.dumps(retire),
+                "endpoints_to_unretire": json.dumps(restore),
+            }
+        )
+    )
+    db.session.commit()
+    if not updated:
+        return (
+            render_template(
+                "datamanager/error.html", message="Assessment unavailable."
+            ),
+            409,
+        )
+    return redirect(url_for("datamanager.entities_preview", request_id=request_id))
 
 
 def add_data_confirm_async(request_id):
@@ -331,16 +320,12 @@ def add_data_confirm_async(request_id):
     # the confirm may still be blocked (stale/clash/already-submitted). The actual
     # dispatch is logged by trigger_add_data_async_workflow.
     logger.info(f"Confirm received for request_id: {request_id}")
-    github_branch = request.form.get("github_branch") or None
-    source_flow = request.form.get("source_flow") or "add_data"
     return_url = request.form.get("return_url") or None
     override = request.form.get("override") == "true"
 
     try:
         return handle_add_data_confirm(
             request_id,
-            github_branch=github_branch,
-            source_flow=source_flow,
             return_url=return_url,
             override=override,
         )

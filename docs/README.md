@@ -7,7 +7,7 @@ the service consists of three active Flask blueprints:
 | Blueprint | URL prefix | Purpose |
 |---|---|---|
 | `base` | `/` | Landing page (`index`), public roadmap page (`/roadmap`), service-lock toggles |
-| `auth` | `/auth` | [Internal Access login](../README.md#authentication) and staff-only signed-cookie sessions |
+| `auth` | `/auth` | Staff sign-in through Internal Access |
 | `datamanager` (+ `assign_entities`) | `/datamanager`, `/assign-entities` | The add-data and assign-entities operator workflows |
 
 All operator functionality is reached from the landing page (`base.index`) and

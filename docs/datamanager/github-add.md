@@ -5,8 +5,8 @@ Action in the `digital-land/config` repo that commits the assessed data onto a c
 opens/updates a PR.
 
 The trigger lives in `services/github.py` (`trigger_add_data_async_workflow`, called from
-`controllers/preview.py`). The workflow is `.github/workflows/add-data-async-script.yml` in
-`digital-land/config`, running `bin/add_data.py`. It fetches the request from the async API,
+`controllers/confirm.py`). The workflow is `.github/workflows/add-data-async-script.yml` in
+`digital-land/config`, running `bin/add_data.py`. It fetches the published result from S3,
 validates `status` is `COMPLETE` with no error, appends rows to the relevant collection/pipeline
 CSVs, then commits and creates/updates a PR against `main`.
 
@@ -30,13 +30,10 @@ App (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY`), w
 }
 ```
 
-Only `event_type` (must be `add-data-async-script`) and `client_payload.request_id` (a `COMPLETE`
-async request) are required. `branch` defaults per [Branch behaviour](#branch-behaviour);
-`retire_endpoints` end-dates the matching endpoint/source rows; `environment` (`development` |
-`staging` | `production`, default `staging`) selects the async API base URL the workflow reads.
-
-The branch config-manager sends is its `CONFIG_REPO_BRANCH` setting — `config-manager-update` in
-production, `test-config-manager-update` in development.
+Manage requires a recorded source flow and a matching, successful `COMPLETE` Add Data
+request. The assessed branch must be empty or match `CONFIG_REPO_BRANCH`.
+Manage checks the eligible endpoints against current retirement data and signs
+each preview's changes. Reopen the preview if the selection changes.
 
 ## Branch behaviour
 
@@ -105,6 +102,9 @@ dispatch so concurrent confirms and browser retries can't double-submit. Note th
 end-to-end idempotency: a dispatch that raises or reports failure clears the flag
 (`_release_dispatch`) so a genuine retry isn't blocked, which means a dispatch GitHub accepted but
 whose response we never saw could be re-sent.
+
+If an accepted workflow fails, verify the run stopped without writing config before
+rerunning it in GitHub. Manage keeps the dispatch reserved to avoid duplicate writes.
 
 If the branch changed (or the numbers clash), the confirmation is blocked and the user sees
 `templates/datamanager/add-data-stale.html` (or `add-data-entity-clash.html`) with a "Re-run
