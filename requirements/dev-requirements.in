@@ -1,5 +1,6 @@
 -c requirements.txt
 pytest>=9.0
+responses
 flake8
 pre-commit
 black

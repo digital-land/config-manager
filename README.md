@@ -13,7 +13,8 @@ nvm install
 nvm use
 ```
 
-Create a python virtualenv then run:
+Create and activate a Python 3.14 virtual environment (3.14.11 or later in
+the 3.14 series), then run:
 
     make init
 
@@ -77,36 +78,19 @@ To test GitHub App repository operations locally, set the following in `.env`:
 
 Speak to @ashimali about where to find the above
 
-## Adding new python packages to the project
+## Updating Python dependencies
 
-This project uses pip-tools to manage requirements files. [https://pypi.org/project/pip-tools/](https://pypi.org/project/pip-tools/)
+This project uses [pip-tools](https://pypi.org/project/pip-tools/). Run
+`make reqs` on Linux with the project's Python version to regenerate both
+lockfiles. On Apple Silicon, compiling directly on macOS can omit SQLAlchemy's
+Linux dependency on `greenlet`.
 
-When using fresh checkout of this repository, then make init will take care of the initial of packages from the checked
-in requirements and dev-requirements files.
-
-These instructions are only for when you add new libraries to the project.
-
-To add a production dependency to the main aapplication, add the package to the [requirements.in](requirements.in)
-file.
-
-Then run the piptools compile command on the "in" file:
-
-    python -m piptools compile requirements/requirements.in
-
-That will generate a new requirements.txt file in the requirements directory.
-
-
-To add a development library, add a line to [dev-requirements.in](dev-requirements.in).
-
-Note that the first line of that file is:
-
-"-r requirements.txt" which constrains the versions of dependencies in the requirements.txt file generated in previous step.
-
-    python -m piptools compile requirements/dev-requirements.in
-
-Then to install all the packages run:
-
-    python -m piptools sync requirements/requirements.txt requirements/dev-requirements.txt
+Add runtime dependencies to [requirements.in](requirements/requirements.in)
+and test or development tools to [dev-requirements.in](requirements/dev-requirements.in).
+The development file uses `-c requirements.txt` to match runtime versions.
+After regenerating the lockfiles, run `make sync` in your virtual environment.
+The production image checks the installed dependencies and removes pip and its
+bootstrap wheel. Use the development image for interactive package installation.
 
 ## Frontend build
 
