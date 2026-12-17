@@ -268,7 +268,6 @@ def handle_add_data_confirm(
     try:
         result = trigger_add_data_async_workflow(
             request_id=request_id,
-            triggered_by=f"{_confirm_user_login()}",
             github_branch=github_branch,
             endpoints_to_retire=endpoints_to_retire,
             endpoints_to_unretire=endpoints_to_unretire,

@@ -1,6 +1,7 @@
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 import requests
 from authlib.common.errors import AuthlibBaseError
@@ -129,9 +130,31 @@ def authorize():
 
 @auth_bp.get("/logout")
 def logout():
-    # Keep the existing local-only logout behaviour; no provider token is retained.
+    # A link on another site must not end the shared Internal Access session.
+    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+        return redirect(url_for("base.index"))
+
     session.clear()
-    return redirect(url_for("base.index"))
+    if not current_app.config["AUTHENTICATION_ON"]:
+        return redirect(url_for("base.index"))
+
+    try:
+        client = _client()
+        logout_url = client.create_logout_url(client_id=client.client_id)["url"]
+        endpoint = urlsplit(logout_url)
+        issuer = urlsplit(current_app.config["INTERNAL_ACCESS_ISSUER"])
+        if endpoint.scheme != "https" or endpoint.netloc != issuer.netloc:
+            raise ValueError("Unexpected Internal Access logout endpoint")
+        return redirect(logout_url)
+    except (
+        requests.RequestException,
+        AuthlibBaseError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+    ):
+        logger.warning("Internal Access sign-out is unavailable")
+        return render_template("auth/logout-unavailable.html"), 503
 
 
 def _make_next_url_safe(next_url):

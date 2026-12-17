@@ -43,8 +43,9 @@ def test_wsgi_defaults_to_production_config(app, monkeypatch):
     assert production_app.test_client().get("/").status_code == 302
 
 
-def test_wsgi_allows_explicit_development_config(monkeypatch):
+def test_wsgi_allows_development_without_credentials_when_auth_is_off(monkeypatch):
     monkeypatch.setenv("FLASK_CONFIG", "config.DevelopmentConfig")
+    monkeypatch.setattr(DevelopmentConfig, "AUTHENTICATION_ON", False)
     monkeypatch.setattr(DevelopmentConfig, "AUTH_JWT_PRIVATE_KEY", "")
     monkeypatch.setattr(DevelopmentConfig, "INTERNAL_ACCESS_CLIENT_ID", "")
     monkeypatch.setattr(DevelopmentConfig, "INTERNAL_ACCESS_CLIENT_SECRET", "")

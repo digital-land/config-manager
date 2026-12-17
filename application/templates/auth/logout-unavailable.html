@@ -1,0 +1,7 @@
+{% extends 'layouts/base.html' %}
+
+{% block content %}
+<h1 class="govuk-heading-l">You have signed out of Manage</h1>
+<p class="govuk-body">We could not sign you out of Internal Access.</p>
+<p class="govuk-body"><a class="govuk-link" href="{{ url_for('auth.logout') }}">Try again</a></p>
+{% endblock %}

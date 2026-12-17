@@ -8,7 +8,7 @@ from io import BytesIO
 
 import requests
 import jwt
-from flask import current_app
+from flask import current_app, has_request_context, session
 
 logger = logging.getLogger(__name__)
 
@@ -366,9 +366,18 @@ def config_branch_changed_for_collection(
     return any((f.get("filename") or "").startswith(prefix) for f in files)
 
 
+def get_user_for_pr() -> str:
+    """Choose the attribution published in config commits and pull requests."""
+    if not has_request_context():
+        return "config-manager"
+    login = (session.get("user") or {}).get("login") or ""
+    local_part = login.partition("@")[0]
+    return local_part.partition(".")[0] or "unknown"
+
+
 def trigger_add_data_async_workflow(
     request_id: str,
-    triggered_by: str = "config-manager",
+    *,
     github_branch: str = None,
     endpoints_to_retire: list[str] | None = None,
     endpoints_to_unretire: list[str] | None = None,
@@ -386,7 +395,7 @@ def trigger_add_data_async_workflow(
             "event_type": "add-data-async-script",
             "client_payload": {
                 "request_id": request_id,
-                "triggered_by": triggered_by,
+                "triggered_by": get_user_for_pr(),
                 "branch": github_branch,
                 "retire_endpoints": (
                     ",".join(endpoints_to_retire or []) if endpoints_to_retire else ""

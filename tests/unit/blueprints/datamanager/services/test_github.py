@@ -1,6 +1,7 @@
 from unittest.mock import patch, Mock
 
 import pytest
+from flask import session
 
 from application.blueprints.datamanager.services.github import (
     MAX_ARTIFACT_ARCHIVE_BYTES,
@@ -13,6 +14,7 @@ from application.blueprints.datamanager.services.github import (
     get_latest_batch_assign_artifacts,
     get_branch_head_sha,
     get_config_baseline_sha,
+    get_user_for_pr,
     trigger_add_data_async_workflow,
 )
 
@@ -202,6 +204,40 @@ class TestDownloadBatchAssignArtifact:
 
 
 class TestTriggerAddDataAsyncWorkflow:
+    def test_pr_identity_outside_a_request(self):
+        with patch(
+            "application.blueprints.datamanager.services.github.has_request_context",
+            return_value=False,
+        ):
+            assert get_user_for_pr() == "config-manager"
+
+    @pytest.mark.parametrize(
+        "user, expected",
+        [
+            ({"login": "Ben.john@gmail.com", "name": "Ben John"}, "Ben"),
+            ({"login": "Anne-Marie.jane.smith@example.gov.uk"}, "Anne-Marie"),
+            ({"login": "staff@example.gov.uk"}, "staff"),
+            ({"login": "test-user"}, "test-user"),
+            ({"login": ""}, "unknown"),
+            (None, "unknown"),
+        ],
+    )
+    def test_dispatch_uses_pr_identity_from_session(self, app, user, expected):
+        with app.test_request_context(), patch(
+            "application.blueprints.datamanager.services.github._get_access_token",
+            return_value="access-token",
+        ), patch(
+            "application.blueprints.datamanager.services.github.requests.post",
+            return_value=Mock(status_code=204),
+        ) as post:
+            if user:
+                session["user"] = user.copy()
+            trigger_add_data_async_workflow("request-123")
+            assert session.get("user") == user
+
+        payload = post.call_args.kwargs["json"]["client_payload"]
+        assert payload["triggered_by"] == expected
+
     def test_raises_when_credentials_missing(self, app):
         with app.app_context():
             app.config["GITHUB_APP_ID"] = None

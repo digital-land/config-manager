@@ -1,4 +1,5 @@
 {% extends 'layouts/base.html' %}
+{% from "govuk_frontend_jinja/components/button/macro.html" import govukButton %}
 
 
 {% block mastHead %}
@@ -59,9 +60,8 @@
       {%- endif %}
     {%- endwith %}
 
-    <h2 class="govuk-heading-m">Processes</h2>
-
     {% if not authentication_on or session['user'] %}
+    <h2 class="govuk-heading-m">Processes</h2>
     <div class="govuk-grid-row app-tools-list__row">
 
       {# Add data card #}
@@ -152,19 +152,8 @@
     </div>
     {% endif %}
 
-    {% else %}
-    <div class="govuk-grid-row">
-      <div class="govuk-grid-column-two-thirds">
-        <div class="govuk-inset-text">
-          <p class="govuk-body">You must be <a href="{{ url_for('auth.login') }}" class="govuk-link">logged in</a> to run processes.</p>
-        </div>
-      </div>
-    </div><!-- /.govuk-grid-row -->
-    {% endif %}
-
     <h2 class="govuk-heading-m govuk-!-margin-top-9">Reporting</h2>
 
-    {% if not authentication_on or session['user'] %}
     <div class="govuk-grid-row">
       <div class="govuk-grid-column-one-third">
         <a class="app-tools-list__item" href="https://app.powerbi.com/groups/me/reports/9876ebce-899c-4703-8d61-934335d7a425/977eac7558000db9950d" target="_blank" rel="noopener noreferrer">
@@ -174,16 +163,29 @@
       </div>
     </div><!-- /.govuk-grid-row -->
     {% else %}
-    <div class="govuk-grid-row">
-      <div class="govuk-grid-column-two-thirds">
-        <div class="govuk-inset-text">
-          <p class="govuk-body">You must be <a href="{{ url_for('auth.login') }}" class="govuk-link">logged in</a> to view reports.</p>
+    <div class="app-tools-sign-in">
+      <div class="app-tools-sign-in__tools">
+        <div>
+          <h2 class="govuk-heading-m govuk-!-margin-bottom-2">Processes</h2>
+          <p class="govuk-body govuk-!-margin-bottom-0">Add and validate planning data, then assign entity numbers.</p>
+        </div>
+        <div>
+          <h2 class="govuk-heading-m govuk-!-margin-bottom-2">Reporting</h2>
+          <p class="govuk-body govuk-!-margin-bottom-0">View the Planning Data platform overview in Power BI.</p>
         </div>
       </div>
-    </div><!-- /.govuk-grid-row -->
+      <div class="app-tools-sign-in__action">
+        <p class="govuk-body govuk-!-margin-bottom-0">Sign in to use these tools.</p>
+        {{ govukButton({
+          "text": "Sign in",
+          "href": url_for('auth.login'),
+          "classes": "govuk-button--start govuk-!-padding-left-4 govuk-!-padding-right-4 govuk-!-margin-bottom-0"
+        }) }}
+      </div>
+    </div>
     {% endif %}
 
-<h2 class="govuk-heading-m govuk-!-margin-top-9">Data Explore</h2>
+    <h2 class="govuk-heading-m govuk-!-margin-top-9">Data Explore</h2>
 
     <div class="govuk-grid-row">
       <div class="govuk-grid-column-one-third">

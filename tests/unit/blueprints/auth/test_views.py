@@ -55,8 +55,13 @@ def provider(monkeypatch):
         response.request = prepared
         response.headers["Content-Type"] = "application/json"
         if prepared.url == ISSUER + "/.well-known/openid-configuration":
+            if state.get("discovery_unavailable"):
+                raise requests.Timeout("private-provider-error")
             body = {
                 "issuer": ISSUER,
+                "end_session_endpoint": state.get(
+                    "logout_url", ISSUER + "/end-session"
+                ),
                 "authorization_endpoint": ISSUER + "/authorize",
                 "token_endpoint": ISSUER + "/token",
                 "jwks_uri": ISSUER + "/jwks",
@@ -143,6 +148,26 @@ def finish(client, state):
     )
 
 
+def test_home_shares_one_sign_in_for_processes_and_reporting(oidc_app, provider):
+    client = oidc_app.test_client()
+    page = client.get("/", base_url=ORIGIN)
+    assert page.status_code == 200
+    assert page.data.count(b'href="/auth/login"') == 1
+    assert b"Processes</h2>" in page.data
+    assert b"Reporting</h2>" in page.data
+    assert b"Sign in to use these tools." in page.data
+    assert b"Internal Access" not in page.data
+    assert b'href="/roadmap"' in page.data
+    assert b'href="/datamanager/' not in page.data
+    assert b"app.powerbi.com" not in page.data
+
+    finish(client, begin(client, provider, "/"))
+    page = client.get("/", base_url=ORIGIN)
+    assert b'href="/auth/login"' not in page.data
+    assert b'href="/datamanager/' in page.data
+    assert b"app.powerbi.com" in page.data
+
+
 def test_login_creates_staff_cookie_without_provider_tokens(oidc_app, provider):
     client = oidc_app.test_client()
     response = finish(client, begin(client, provider))
@@ -224,13 +249,74 @@ def test_login_failure_has_no_secret_details(oidc_app, monkeypatch):
     assert b"secret-provider-token" not in response.data
 
 
-def test_unsafe_return_url_and_logout(oidc_app, provider):
+def test_unsafe_return_url(oidc_app, provider):
     client = oidc_app.test_client()
     response = finish(client, begin(client, provider, "https://evil.test/"))
     assert response.location == "/index" or response.location == "/"
-    response = client.get("/auth/logout", base_url=ORIGIN)
+
+
+def test_logout_clears_manage_and_redirects_to_internal_access(oidc_app, provider):
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    page = client.get("/roadmap", base_url=ORIGIN)
+    assert b'href="/auth/logout">Sign out</a>' in page.data
+    response = client.get(
+        "/auth/logout?next=https://evil.test/",
+        base_url=ORIGIN,
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
     assert response.status_code == 302
+    assert response.location == ISSUER + "/end-session?client_id=manage-test"
+    assert response.headers["Cache-Control"] == "no-store"
     assert client.get_cookie("session", domain="manage.example.test") is None
+
+
+def test_cross_site_navigation_does_not_sign_user_out(oidc_app, provider):
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    response = client.get(
+        "/auth/logout", base_url=ORIGIN, headers={"Sec-Fetch-Site": "cross-site"}
+    )
+    assert response.location in ("/index", "/")
+    assert client.get_cookie("session", domain="manage.example.test") is not None
+
+
+@pytest.mark.parametrize(
+    "logout_url", [None, "http://identity.example.test/logout", "https://evil.test/"]
+)
+def test_invalid_logout_endpoint_still_clears_manage(oidc_app, provider, logout_url):
+    provider["logout_url"] = logout_url
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    response = client.get("/auth/logout", base_url=ORIGIN)
+    assert response.status_code == 503
+    assert b"signed out of Manage" in response.data
+    assert b"Internal Access" in response.data
+    assert client.get_cookie("session", domain="manage.example.test") is None
+
+
+def test_logout_discovery_failure_can_be_retried(oidc_app, provider):
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    # A different worker may not have cached the discovery document at login.
+    oauth = oidc_app.extensions["authlib.integrations.flask_client"]
+    oauth.internal_access.server_metadata.clear()
+    provider["discovery_unavailable"] = True
+    response = client.get("/auth/logout", base_url=ORIGIN)
+    assert response.status_code == 503
+    assert b"private-provider-error" not in response.data
+    assert b'href="/auth/logout">Try again</a>' in response.data
+    assert client.get_cookie("session", domain="manage.example.test") is None
+
+    provider["discovery_unavailable"] = False
+    response = client.get("/auth/logout", base_url=ORIGIN)
+    assert response.location == ISSUER + "/end-session?client_id=manage-test"
+
+
+def test_logout_without_authentication_stays_local(client, provider):
+    response = client.get("/auth/logout")
+    assert response.location in ("/index", "/")
+    assert provider["calls"] == []
 
 
 @pytest.mark.parametrize("kind", ["github", "expired"])

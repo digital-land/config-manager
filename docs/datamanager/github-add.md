@@ -22,13 +22,20 @@ App (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY`), w
   "event_type": "add-data-async-script",
   "client_payload": {
     "request_id": "RW37P9DNRYSTK2eEByDGeq",
-    "triggered_by": "your-name-or-system",
+    "triggered_by": "Ben",
     "branch": "config-manager-update",
     "retire_endpoints": "hash1,hash2",
     "environment": "production"
   }
 }
 ```
+
+`services/github.py::get_user_for_pr()` supplies `triggered_by` for both flows.
+It takes the part of the login before the first dot or `@`, preserving case.
+Both `Ben.john@example.gov.uk` and `Ben@example.gov.uk` become `Ben`.
+It uses `unknown` for a request without a login and `config-manager` outside
+a request. The config workflow includes this value in commit messages and PR
+text. Manage keeps the full login for internal audit records.
 
 Manage requires a recorded source flow and a matching, successful `COMPLETE` Add Data
 request. The assessed branch must be empty or match `CONFIG_REPO_BRANCH`.
@@ -43,7 +50,7 @@ creation:
 - **No `branch`** — creates `add-data-async/{collection}-{timestamp}` and opens a PR against `main`.
 - **`branch` given** — checks out (or creates) it, appends on top, and updates the open PR if there
   is one or opens a new one. This batches multiple submissions into a single PR, whose body
-  accumulates one label per submission: `add-{dataset}-{organisation}-{triggered_by}`.
+  accumulates one line per submission in the form `add {dataset} {organisation} {triggered_by}`.
 
 Only a `config-manager-update → main` PR is auto-merged (`auto-merge-config-manager.yml`); other
 branch names (e.g. `test-config-manager-update`) open a normal PR that is never auto-merged.
