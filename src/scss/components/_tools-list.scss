@@ -2,6 +2,51 @@
   margin-bottom: govuk-spacing(9);
 }
 
+.app-tools-sign-in {
+  border: 1px solid $govuk-border-colour;
+  border-top: 4px solid $govuk-brand-colour;
+}
+
+.app-tools-sign-in__tools {
+  display: grid;
+  padding: 0 govuk-spacing(4);
+
+  > div {
+    padding: govuk-spacing(4) 0;
+  }
+
+  > div + div {
+    border-top: 1px solid $govuk-border-colour;
+  }
+
+  @include govuk-media-query($from: tablet) {
+    grid-template-columns: 1fr 1fr;
+    padding: govuk-spacing(6) 0;
+
+    > div {
+      padding: 0 govuk-spacing(6);
+    }
+
+    > div + div {
+      border-top: 0;
+      border-left: 1px solid $govuk-border-colour;
+    }
+  }
+}
+
+.app-tools-sign-in__action {
+  display: grid;
+  align-items: center;
+  gap: govuk-spacing(3);
+  padding: govuk-spacing(4);
+  background: govuk-colour("light-grey");
+
+  @include govuk-media-query($from: tablet) {
+    grid-template-columns: 1fr auto;
+    padding: govuk-spacing(4) govuk-spacing(6);
+  }
+}
+
 .app-tools-list__row {
   display: flex;
   flex-wrap: wrap;

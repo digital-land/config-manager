@@ -61,8 +61,11 @@ Return to the config-manager directory and run:
 
     make run
 
-`DevelopmentConfig` disables login and token signing for `make run` and
-`make dev-up`. Production keeps authentication enabled.
+`DevelopmentConfig` disables login and token signing by default. To test sign-in,
+set `AUTHENTICATION_ON=true` in your local `.env` and restart Flask. You also need
+`AUTH_JWT_PRIVATE_KEY`, `INTERNAL_ACCESS_CLIENT_ID`, `INTERNAL_ACCESS_CLIENT_SECRET`
+and a registered `INTERNAL_ACCESS_CALLBACK_URL` ending in `/auth/authorize`.
+Production always enables authentication.
 
 `make dev-up` pulls the published async API image and sets
 `AUTHENTICATION_ON=false`. To develop the backend too, use the optional checkout

@@ -113,7 +113,7 @@ class Config:
 class DevelopmentConfig(Config):
     DEBUG = True
     ENV = "development"
-    AUTHENTICATION_ON = False
+    AUTHENTICATION_ON = os.getenv("AUTHENTICATION_ON", "false").lower() == "true"
     SESSION_COOKIE_SECURE = False
     WTF_CSRF_ENABLED = False
     SAFE_URLS = {"localhost:5000"}
