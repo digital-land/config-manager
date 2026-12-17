@@ -12,7 +12,7 @@ COPY src ./src
 RUN npm ci
 
 # Runtime image shared by dev and production
-FROM python:3.13-slim-trixie AS base
+FROM python:3.14-slim-trixie AS base
 
 # Working dir
 WORKDIR /app
@@ -23,20 +23,17 @@ ENV FLASK_RUN_HOST=0.0.0.0
 ENV FLASK_RUN_PORT=5000
 ENV FLASK_DEBUG=0
 
-# install system deps
+# Apply Debian security updates even when the base image predates them.
 RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends \
     postgresql-client rsync make curl bash && \
     rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies (git is only needed to fetch git+ requirements)
+# pip builds source distributions in isolation. Keep build tools out of the runtime.
 COPY requirements/requirements.txt requirements/requirements.txt
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends git && \
-    python -m pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    python -m pip install --no-cache-dir -r requirements/requirements.txt && \
-    apt-get purge -y --auto-remove git && \
-    rm -rf /var/lib/apt/lists/*
+RUN python -m pip install --no-cache-dir -r requirements/requirements.txt && \
+    python -m pip check
 
 RUN groupadd --system appuser && \
     useradd --system --gid appuser --create-home appuser && \
@@ -71,5 +68,9 @@ USER appuser
 
 # Production image - must remain the last stage so a plain `docker build` produces it
 FROM base AS production
+
+# pip and its bootstrap wheel vendor their own copies of urllib3 and platformdirs.
+RUN python -m pip uninstall -y pip && \
+    rm /usr/local/lib/python*/ensurepip/_bundled/pip-*.whl
 
 USER appuser
