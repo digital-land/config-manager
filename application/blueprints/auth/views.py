@@ -3,10 +3,13 @@ import re
 import time
 from urllib.parse import urlsplit
 
+import jwt
 import requests
+import sentry_sdk
 from authlib.common.errors import AuthlibBaseError
 from flask import (
     Blueprint,
+    abort,
     current_app,
     redirect,
     render_template,
@@ -14,6 +17,7 @@ from flask import (
     session,
     url_for,
 )
+from flask_wtf.csrf import ValidationError, validate_csrf
 from is_safe_url import is_safe_url
 from joserfc.errors import JoseError
 
@@ -155,6 +159,64 @@ def logout():
     ):
         logger.warning("Internal Access sign-out is unavailable")
         return render_template("auth/logout-unavailable.html"), 503
+
+
+def _use_test_credentials(event, hint):
+    # Run the normal Sentry filters on recognisable, non-replayable values.
+    headers = event.get("request", {}).get("headers", {})
+    for name in headers:
+        if name.lower().startswith("x-amzn-oidc-"):
+            headers[name] = "test-" + name.lower()
+    return event
+
+
+def _alb_header_metadata():
+    # Diagnostic only. Never use these unverified fields to authenticate a user.
+    try:
+        header = jwt.get_unverified_header(request.headers.get("x-amzn-oidc-data", ""))
+    except jwt.InvalidTokenError:
+        return {}
+    return {
+        key: header[key]
+        for key in ("alg", "kid", "signer", "iss", "client", "exp")
+        if isinstance(header.get(key), (str, int))
+    }
+
+
+@auth_bp.route("/sentry-test", methods=["GET", "POST", "OPTIONS"])
+def sentry_test():
+    if sentry_sdk.is_initialized():
+        sentry_sdk.get_isolation_scope().add_event_processor(_use_test_credentials)
+    config = current_app.config
+    if (
+        config["ENVIRONMENT"] != "development"
+        or not config["AUTHENTICATION_ON"]
+        or not current_user()
+    ):
+        abort(404)
+    if request.method != "POST":
+        return render_template("auth/sentry-test.html")
+
+    try:
+        validate_csrf(request.form.get("csrf_token"))
+    except ValidationError:
+        abort(400)
+    if not sentry_sdk.is_initialized():
+        return "Sentry is not enabled.", 503
+
+    logger.error(
+        "Manage development Sentry test",
+        extra={
+            "unverified_alb_header": _alb_header_metadata(),
+            "oidc_data_present": "x-amzn-oidc-data" in request.headers,
+            "oidc_identity_present": "x-amzn-oidc-identity" in request.headers,
+            "oidc_access_token_present": "x-amzn-oidc-accesstoken" in request.headers,
+        },
+    )
+    event_id = sentry_sdk.last_event_id()
+    if not event_id:
+        return "Sentry did not capture the test error.", 503
+    return render_template("auth/sentry-test.html", event_id=event_id)
 
 
 def _make_next_url_safe(next_url):

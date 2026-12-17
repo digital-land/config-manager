@@ -1,0 +1,22 @@
+{% extends 'layouts/base.html' %}
+{% block pageTitle %}Test Sentry in development{% endblock %}
+
+{% block content %}
+<div class="govuk-grid-row">
+  <div class="govuk-grid-column-two-thirds">
+    <h1 class="govuk-heading-l">Test Sentry in development</h1>
+    {% if event_id %}
+      <p class="govuk-body">Search Sentry Issues for this event ID.</p>
+      <p class="govuk-body"><code>{{ event_id }}</code></p>
+      <p class="govuk-body">Check HTTP Request for header values starting with <code>test-x-amzn-oidc-</code>.</p>
+      <p class="govuk-body">Additional Data shows which headers arrived and the unverified JWT header fields.</p>
+    {% else %}
+      <p class="govuk-body">Send one error through Sentry’s default filters. Manage uses test values for credentials and includes the JWT header metadata for comparison.</p>
+      <form method="post" action="{{ url_for('auth.sentry_test') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="govuk-button">Send test error</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

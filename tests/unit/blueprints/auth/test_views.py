@@ -1,24 +1,29 @@
 import base64
 import hashlib
 import json
+import re
 import time
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import jwt
 import pytest
 import requests
+import sentry_sdk
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
     PrivateFormat,
 )
+from sentry_sdk.transport import Transport
 
-from application.factory import create_app
+from application.factory import create_app, register_sentry
 from config.config import TestConfig
 
 ISSUER = "https://identity.example.test"
 ORIGIN = "https://manage.example.test"
+SENTRY_TEST = "/auth/sentry-test"
 
 
 @pytest.fixture
@@ -166,6 +171,88 @@ def test_home_shares_one_sign_in_for_processes_and_reporting(oidc_app, provider)
     assert b'href="/auth/login"' not in page.data
     assert b'href="/datamanager/' in page.data
     assert b"app.powerbi.com" in page.data
+
+
+def test_sentry_test_requires_development_and_authentication(oidc_app):
+    client = oidc_app.test_client()
+    oidc_app.config["ENVIRONMENT"] = "production"
+    for method in (client.get, client.post):
+        assert method(SENTRY_TEST, base_url=ORIGIN).status_code == 404
+    oidc_app.config["ENVIRONMENT"] = "development"
+    for method in (client.get, client.post, client.options):
+        assert method(SENTRY_TEST, base_url=ORIGIN).status_code == 404
+    oidc_app.config["AUTHENTICATION_ON"] = False
+    assert client.get(SENTRY_TEST, base_url=ORIGIN).status_code == 404
+
+
+def test_sentry_test_logs_one_error_with_test_headers(oidc_app, provider):
+    items = []
+
+    class MemoryTransport(Transport):
+        def capture_envelope(self, envelope):
+            items.extend(envelope.items)
+
+    oidc_app.config.update(
+        ENVIRONMENT="development",
+        SENTRY_ENABLED=True,
+        SENTRY_DSN="https://test@example.invalid/1",
+        SENTRY_TRACES_SAMPLE_RATE=1.0,
+        SENTRY_PROFILES_SAMPLE_RATE=0.0,
+    )
+    with patch.object(sentry_sdk, "init") as init:
+        register_sentry(oidc_app)
+    headers = {
+        "X-Amzn-Oidc-Data": jwt.encode(
+            {"sub": "private-subject"},
+            "synthetic-signing-key-for-testing-only",
+            headers={"kid": "example-key", "iss": ISSUER, "custom": "private-extra"},
+        ),
+        "X-Amzn-Oidc-Identity": "private-subject",
+        "X-Amzn-Oidc-Accesstoken": "private-access-token",
+    }
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    sdk = sentry_sdk.Client(transport=MemoryTransport(), **init.call_args.kwargs)
+    try:
+        with sentry_sdk.isolation_scope() as scope:
+            scope.set_client(sdk)
+            page = client.get(SENTRY_TEST, base_url=ORIGIN, headers=headers)
+            assert page.status_code == 200
+            csrf = re.search(rb'name="csrf_token" value="([^"]+)"', page.data)[1]
+            missing = client.post(SENTRY_TEST, base_url=ORIGIN, headers=headers)
+            assert missing.status_code == 400
+            assert not any(item.type == "event" for item in items)
+            response = client.post(
+                SENTRY_TEST,
+                base_url=ORIGIN,
+                headers=headers,
+                data={"csrf_token": csrf.decode()},
+            )
+    finally:
+        sdk.close()
+
+    assert response.status_code == 200
+    (event,) = [item.get_event() for item in items if item.type == "event"]
+    assert event["level"] == "error"
+    assert event["logentry"]["formatted"] == "Manage development Sentry test"
+    assert event["event_id"].encode() in response.data
+    for name in headers:
+        assert event["request"]["headers"][name] == "test-" + name.lower()
+    assert event["extra"]["unverified_alb_header"] == {
+        "alg": "HS256",
+        "kid": "example-key",
+        "iss": ISSUER,
+    }
+    assert event["extra"]["oidc_data_present"] is True
+    assert event["extra"]["oidc_identity_present"] is True
+    assert event["extra"]["oidc_access_token_present"] is True
+    assert any(item.type == "transaction" for item in items)
+    for item in items:
+        payload = item.get_bytes()
+        assert csrf not in payload
+        assert b"private-extra" not in payload
+        for secret in headers.values():
+            assert secret.encode() not in payload
 
 
 def test_login_creates_staff_cookie_without_provider_tokens(oidc_app, provider):
