@@ -68,6 +68,13 @@ set `AUTHENTICATION_ON=true` in your local `.env` and restart Flask. You also ne
 and a registered `INTERNAL_ACCESS_CALLBACK_URL` ending in `/auth/authorize`.
 Production always enables authentication.
 
+For ALB sign-in, replace the secret and callback URL with `ALB_ARN`
+from AWS. Match `INTERNAL_ACCESS_CLIENT_ID` and `INTERNAL_ACCESS_ISSUER` to the
+listener. For sign-out, set `INTERNAL_ACCESS_ALB_COOKIE_NAME` if the listener
+uses a custom name (default `AWSELBAuthSessionCookie`). Forward `x-amzn-oidc-data`,
+Host, Origin and Sec-Fetch-Site, and allow HTTPS to
+`public-keys.auth.elb.<region>.amazonaws.com` for signature verification.
+
 `make dev-up` pulls the published async API image and sets
 `AUTHENTICATION_ON=false`. To develop the backend too, use the optional checkout
 steps above.
