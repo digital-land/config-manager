@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import time
+from html import unescape
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -185,6 +186,68 @@ def test_sentry_test_requires_development_and_authentication(oidc_app):
     assert client.get(SENTRY_TEST, base_url=ORIGIN).status_code == 404
 
 
+@pytest.mark.parametrize(
+    "token,expected",
+    [
+        (None, b"Manage did not receive"),
+        ("malformed", b"Manage could not decode"),
+        pytest.param(
+            jwt.encode({}, "synthetic-signing-key-for-testing-only"),
+            b"Missing",
+            id="empty-payload",
+        ),
+    ],
+)
+def test_sentry_test_explains_unavailable_claims(oidc_app, provider, token, expected):
+    oidc_app.config["ENVIRONMENT"] = "development"
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    headers = {"X-Amzn-Oidc-Data": token} if token else {}
+    page = client.get(SENTRY_TEST, base_url=ORIGIN, headers=headers)
+    assert page.status_code == 200
+    assert expected in page.data
+    assert b"All required claims passed" not in page.data
+
+
+@pytest.mark.parametrize(
+    "claim,value,kind,preview",
+    [
+        ("email_verified", False, "boolean", "false"),
+        ("email_verified", "true", "string", '"true"'),
+        ("email_verified", None, "null", "null"),
+        ("email_verified", 1, "number", "1"),
+        ("sub", " ", "string", '" "'),
+        ("sub", ["private-id"], "array", "[…]"),
+        ("email", "someone@example.com", "string", '"xxxxxxx@xxxxxxx.xxx"'),
+        ("email", {"nested": "someone@example.com"}, "object", "{…}"),
+    ],
+)
+def test_sentry_test_flags_invalid_claims(
+    oidc_app, provider, claim, value, kind, preview
+):
+    oidc_app.config["ENVIRONMENT"] = "development"
+    client = oidc_app.test_client()
+    finish(client, begin(client, provider))
+    claims = {
+        "sub": "private-id",
+        "email": "someone@example.gov.uk",
+        "email_verified": True,
+    }
+    claims[claim] = value
+    token = jwt.encode(claims, "synthetic-signing-key-for-testing-only")
+    page = client.get(SENTRY_TEST, base_url=ORIGIN, headers={"X-Amzn-Oidc-Data": token})
+    assert page.status_code == 200
+    assert b"All required claims passed" not in page.data
+    row = page.text.split(f"<code>{claim}</code>")[1].split("</tr>")[0]
+    assert kind in row
+    assert f"<code>{preview}</code>" in unescape(row)
+    assert "Fail" in row
+    assert b"Missing" in page.data
+    assert b"Optional" in page.data
+    assert b"private-id" not in page.data
+    assert b"someone@" not in page.data
+
+
 def test_sentry_test_logs_one_error_with_test_headers(oidc_app, provider):
     items = []
 
@@ -203,7 +266,13 @@ def test_sentry_test_logs_one_error_with_test_headers(oidc_app, provider):
         register_sentry(oidc_app)
     headers = {
         "X-Amzn-Oidc-Data": jwt.encode(
-            {"sub": "private-subject"},
+            {
+                "sub": "private-subject-123",
+                "email": "private@example.gov.uk",
+                "email_verified": True,
+                "name": "Private Name",
+                "custom_claim": "private-extra",
+            },
             "synthetic-signing-key-for-testing-only",
             headers={"kid": "example-key", "iss": ISSUER, "custom": "private-extra"},
         ),
@@ -218,6 +287,9 @@ def test_sentry_test_logs_one_error_with_test_headers(oidc_app, provider):
             scope.set_client(sdk)
             page = client.get(SENTRY_TEST, base_url=ORIGIN, headers=headers)
             assert page.status_code == 200
+            assert b"All required claims passed" in page.data
+            assert b"email_verified" in page.data
+            assert b"Signature not verified" in page.data
             csrf = re.search(rb'name="csrf_token" value="([^"]+)"', page.data)[1]
             missing = client.post(SENTRY_TEST, base_url=ORIGIN, headers=headers)
             assert missing.status_code == 400
@@ -243,6 +315,26 @@ def test_sentry_test_logs_one_error_with_test_headers(oidc_app, provider):
         "kid": "example-key",
         "iss": ISSUER,
     }
+    assert event["extra"]["unverified_alb_payload"] == {
+        "status": "decoded",
+        "types": {
+            "sub": "string",
+            "email": "string",
+            "email_verified": "boolean",
+            "name": "string",
+        },
+        "previews": {
+            "sub": '"xxxxxxx-xxxxxxx-###"',
+            "email": '"xxxxxxx@xxxxxxx.gov.uk"',
+            "email_verified": "true",
+            "name": '"xxxxxxx xxxx"',
+        },
+        "checks": {"sub": True, "email": True, "email_verified": True},
+    }
+    for preview in event["extra"]["unverified_alb_payload"]["previews"].values():
+        assert f"<code>{preview}</code>" in unescape(page.text)
+        assert f"<code>{preview}</code>" in unescape(response.text)
+    assert b"All required claims passed" in response.data
     assert event["extra"]["oidc_data_present"] is True
     assert event["extra"]["oidc_identity_present"] is True
     assert event["extra"]["oidc_access_token_present"] is True
@@ -250,9 +342,16 @@ def test_sentry_test_logs_one_error_with_test_headers(oidc_app, provider):
     for item in items:
         payload = item.get_bytes()
         assert csrf not in payload
-        assert b"private-extra" not in payload
-        for secret in headers.values():
+        for secret in (
+            *headers.values(),
+            "private@example.gov.uk",
+            "Private Name",
+            "private-extra",
+            "custom_claim",
+        ):
             assert secret.encode() not in payload
+            assert secret.encode() not in page.data
+            assert secret.encode() not in response.data
 
 
 def test_login_creates_staff_cookie_without_provider_tokens(oidc_app, provider):

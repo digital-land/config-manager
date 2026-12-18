@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import time
@@ -29,6 +30,16 @@ logger = logging.getLogger(__name__)
 
 def _client():
     return current_app.extensions["authlib.integrations.flask_client"].internal_access
+
+
+def _is_gov_uk_email(email):
+    return isinstance(email, str) and bool(
+        re.fullmatch(
+            r"[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*gov\.uk",
+            email,
+            re.IGNORECASE,
+        )
+    )
 
 
 @auth_bp.before_app_request
@@ -107,15 +118,7 @@ def authorize():
         return _failure("Sign-in could not be verified. Start again.", 400)
 
     email = profile.get("email")
-    if (
-        profile.get("email_verified") is not True
-        or not isinstance(email, str)
-        or not re.fullmatch(
-            r"[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*gov\.uk",
-            email,
-            re.IGNORECASE,
-        )
-    ):
+    if profile.get("email_verified") is not True or not _is_gov_uk_email(email):
         return _failure("Sign in with a verified gov.uk email address.", 403)
 
     session.clear()
@@ -170,16 +173,70 @@ def _use_test_credentials(event, hint):
     return event
 
 
-def _alb_header_metadata():
-    # Diagnostic only. Never use these unverified fields to authenticate a user.
+def _claim_preview(key, value):
+    """Show the shape of a claim without copying personal data into Sentry."""
+    if value is None or isinstance(value, bool):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[…]"
+    if isinstance(value, dict):
+        return "{…}"
+    if key == "email_verified" and value in (0, 1, "true", "false", "0", "1"):
+        return json.dumps(value)
+
+    text = str(value)
+    masked = re.sub(r"[^\d@._ -]", "x", text[:64])
+    masked = re.sub(r"\d", "#", masked)
+    if len(text) > 64:
+        masked += "…"
+    elif key == "email" and _is_gov_uk_email(value):
+        masked = masked.removesuffix("xxx.xx") + "gov.uk"
+    return f'"{masked}"' if isinstance(value, str) else masked
+
+
+def _alb_diagnostics():
+    # The existing Manage session authorises this page. Never trust this JWT
+    # for authentication or pass the decoded profile to a template or logger.
+    token = request.headers.get("x-amzn-oidc-data")
+    if not token:
+        return {}, {"status": "missing"}
     try:
-        header = jwt.get_unverified_header(request.headers.get("x-amzn-oidc-data", ""))
-    except jwt.InvalidTokenError:
-        return {}
-    return {
+        decoded = jwt.decode_complete(token, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return {}, {"status": "malformed"}
+
+    header = decoded["header"]
+    metadata = {
         key: header[key]
         for key in ("alg", "kid", "signer", "iss", "client", "exp")
         if isinstance(header.get(key), (str, int))
+    }
+    claims = decoded["payload"]
+    json_types = {
+        str: "string",
+        bool: "boolean",
+        int: "number",
+        float: "number",
+        list: "array",
+        dict: "object",
+        type(None): "null",
+    }
+    subject = claims.get("sub")
+    fields = ("sub", "email", "email_verified", "name")
+    return metadata, {
+        "status": "decoded",
+        "types": {
+            key: json_types[type(claims[key])] if key in claims else "missing"
+            for key in fields
+        },
+        "previews": {
+            key: _claim_preview(key, claims[key]) for key in fields if key in claims
+        },
+        "checks": {
+            "sub": isinstance(subject, str) and bool(subject.strip()),
+            "email": _is_gov_uk_email(claims.get("email")),
+            "email_verified": claims.get("email_verified") is True,
+        },
     }
 
 
@@ -194,8 +251,9 @@ def sentry_test():
         or not current_user()
     ):
         abort(404)
+    metadata, payload = _alb_diagnostics()
     if request.method != "POST":
-        return render_template("auth/sentry-test.html")
+        return render_template("auth/sentry-test.html", payload=payload)
 
     try:
         validate_csrf(request.form.get("csrf_token"))
@@ -207,7 +265,8 @@ def sentry_test():
     logger.error(
         "Manage development Sentry test",
         extra={
-            "unverified_alb_header": _alb_header_metadata(),
+            "unverified_alb_header": metadata,
+            "unverified_alb_payload": payload,
             "oidc_data_present": "x-amzn-oidc-data" in request.headers,
             "oidc_identity_present": "x-amzn-oidc-identity" in request.headers,
             "oidc_access_token_present": "x-amzn-oidc-accesstoken" in request.headers,
@@ -216,7 +275,7 @@ def sentry_test():
     event_id = sentry_sdk.last_event_id()
     if not event_id:
         return "Sentry did not capture the test error.", 503
-    return render_template("auth/sentry-test.html", event_id=event_id)
+    return render_template("auth/sentry-test.html", event_id=event_id, payload=payload)
 
 
 def _make_next_url_safe(next_url):

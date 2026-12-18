@@ -1,17 +1,57 @@
 {% extends 'layouts/base.html' %}
-{% block pageTitle %}Test Sentry in development{% endblock %}
+{% block pageTitle %}Check sign-in claims in development{% endblock %}
 
 {% block content %}
 <div class="govuk-grid-row">
-  <div class="govuk-grid-column-two-thirds">
-    <h1 class="govuk-heading-l">Test Sentry in development</h1>
+  <div class="govuk-grid-column-full">
+    <h1 class="govuk-heading-l">Check sign-in claims in development</h1>
+    {% if payload.status == "missing" %}
+      <p class="govuk-inset-text">Manage did not receive a token in <code>x-amzn-oidc-data</code> on this request.</p>
+    {% elif payload.status == "malformed" %}
+      <p class="govuk-inset-text">Manage could not decode <code>x-amzn-oidc-data</code>. The claims could not be checked.</p>
+    {% else %}
+      {% set requirements = {
+        "sub": "Non-empty string",
+        "email": "A gov.uk email address",
+        "email_verified": "Boolean true",
+        "name": "Optional"
+      } %}
+      <p class="govuk-body"><strong>Signature not verified.</strong> This check only inspects the payload sent with this request.</p>
+      <p class="govuk-body">In masked values, <code>x</code> replaces letters and <code>#</code> replaces digits. Quotes distinguish a string like <code>"true"</code> from the boolean <code>true</code>.</p>
+      <table class="govuk-table">
+        <caption class="govuk-table__caption govuk-table__caption--m">
+          {{ "Some required claims failed" if false in payload.checks.values() else "All required claims passed" }}
+        </caption>
+        <thead class="govuk-table__head">
+          <tr class="govuk-table__row">
+            {% for heading in ("Claim", "JSON type", "Value preview", "Requirement", "Result") %}
+              <th scope="col" class="govuk-table__header">{{ heading }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody class="govuk-table__body">
+          {% for key, kind in payload.types.items() %}
+            <tr class="govuk-table__row">
+              <th scope="row" class="govuk-table__header"><code>{{ key }}</code></th>
+              <td class="govuk-table__cell">{{ "Missing" if kind == "missing" else kind }}</td>
+              <td class="govuk-table__cell govuk-!-text-break-word"><code>{{ payload.previews.get(key, "—") }}</code></td>
+              <td class="govuk-table__cell">{{ requirements[key] }}</td>
+              <td class="govuk-table__cell">
+                {% if key in payload.checks %}{{ "Pass" if payload.checks[key] else "Fail" }}{% else %}Not required{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+    <h2 class="govuk-heading-m">Test Sentry</h2>
     {% if event_id %}
       <p class="govuk-body">Search Sentry Issues for this event ID.</p>
       <p class="govuk-body"><code>{{ event_id }}</code></p>
       <p class="govuk-body">Check HTTP Request for header values starting with <code>test-x-amzn-oidc-</code>.</p>
-      <p class="govuk-body">Additional Data shows which headers arrived and the unverified JWT header fields.</p>
+      <p class="govuk-body">In Additional Data, look for <code>unverified_alb_payload</code> to see the claim types, previews and checks.</p>
     {% else %}
-      <p class="govuk-body">Send one error through Sentry’s default filters. Manage uses test values for credentials and includes the JWT header metadata for comparison.</p>
+      <p class="govuk-body">Send one error with JWT header metadata, masked previews and claim checks. Manage substitutes test credentials.</p>
       <form method="post" action="{{ url_for('auth.sentry_test') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="govuk-button">Send test error</button>
