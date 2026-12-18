@@ -71,6 +71,7 @@ def signed(metadata=None, key=KEY, **claims):
     }
     profile = {
         "sub": "staff",
+        "aud": "manage",
         "email": "staff@example.gov.uk",
         "email_verified": True,
         "name": "Test Person",
@@ -106,20 +107,23 @@ def test_signed_identity_and_journey(alb, aws):
 
 
 @pytest.mark.parametrize(
-    "metadata",
+    "metadata,reason",
     [
-        {"signer": ARN + "a"},
-        {"iss": "https://wrong.example.test"},
-        {"client": "other"},
-        {"exp": 123},
-        {"exp": None},
-        {"exp": "nan"},
-        {"alg": "HS256"},
-        {"kid": "../invalid"},
+        ({"signer": ARN + "a"}, "signer mismatch"),
+        ({"iss": "https://wrong.example.test"}, "issuer mismatch"),
+        ({"client": "other"}, "client ID mismatch"),
+        ({"exp": 123}, "expired token"),
+        ({"exp": None}, "invalid expiry"),
+        ({"exp": "nan"}, "invalid expiry"),
+        ({"alg": "HS256"}, "invalid algorithm"),
+        ({"kid": "../invalid"}, "invalid key ID"),
     ],
 )
-def test_invalid_metadata_rejected_before_key_lookup(alb, aws, metadata):
-    assert alb.get(PREVIEW, headers=signed(metadata)).status_code == 401
+def test_rejects_metadata_before_key_lookup(alb, aws, metadata, reason, caplog):
+    response = alb.get(PREVIEW, headers=signed(metadata))
+    assert response.status_code == 401
+    assert reason.encode() not in response.data
+    assert f"ALB authentication failed: {reason}" in caplog.messages
     assert not aws.calls
 
 
@@ -127,6 +131,8 @@ def test_invalid_metadata_rejected_before_key_lookup(alb, aws, metadata):
     "claims,status",
     [
         ({"key": ec.generate_private_key(ec.SECP256R1())}, 401),
+        ({"aud": "different-client"}, 401),
+        ({"aud": None}, 401),
         ({"sub": ""}, 401),
         ({"email_verified": False}, 403),
         ({"email_verified": "true"}, 403),
@@ -140,14 +146,17 @@ def test_invalid_identity_clears_existing_session(alb, aws, claims, status):
     assert alb.get_cookie("session") is None
 
 
-def test_public_pages_and_key_outage(alb, aws):
+def test_public_pages_and_key_outage(alb, aws, caplog):
     assert alb.get("/health").status_code == 200
     assert alb.get("/auth/authorize").status_code == 404
     assert alb.get(PREVIEW, headers={HEADER: "malformed"}).status_code == 401
+    assert "ALB authentication failed: malformed token" in caplog.messages
     assert not aws.calls
     aws.replace("GET", KEY_URL, body=requests.Timeout("private details"))
     response = alb.get(PREVIEW, headers=signed())
     assert response.status_code == 503
+    assert "ALB authentication failed: signing key unavailable" in caplog.messages
+    assert "private details" not in caplog.text
     assert b"private details" not in response.data
     aws.replace("GET", KEY_URL, body=PEM)
     assert b"Signed in as" in alb.get("/roadmap", headers=signed()).data
@@ -222,11 +231,17 @@ def test_alb_form_requires_same_origin(alb, aws, browser, allowed):
 
 
 @patch("application.factory.sentry_sdk.init")
-def test_sentry_filters_errors_and_transactions(init, alb):
+def test_sentry_filters_errors_and_transactions(init, alb, aws, caplog):
     alb.application.config.update(
         SENTRY_ENABLED=True, SENTRY_DSN="https://test@example.invalid/1"
     )
     register_sentry(alb.application)
+    headers = signed(key=ec.generate_private_key(ec.SECP256R1()))
+    with patch("sentry_sdk.set_tag") as set_tag:
+        response = alb.get(PREVIEW, headers=headers)
+    assert b"Sign-in could not be verified." in response.data
+    set_tag.assert_called_once_with("alb_auth_failure", "invalid signature")
+    assert headers[HEADER] not in caplog.text
     for hook in ("before_send", "before_send_transaction"):
         headers = {
             HEADER: "jwt",
@@ -235,3 +250,6 @@ def test_sentry_filters_errors_and_transactions(init, alb):
         }
         event = init.call_args.kwargs[hook]({"request": {"headers": headers}}, {})
         assert set(event["request"]["headers"].values()) == {"[Filtered]"}
+        tags = {"alb_auth_failure": "invalid signature"}
+        event = {"tags": tags, "request": {"data": "private"}, "breadcrumbs": {}}
+        assert init.call_args.kwargs[hook](event, {}) == {"tags": tags}

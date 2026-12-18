@@ -50,6 +50,11 @@ def configure_logging(app):
 
 
 def _filter_alb_headers(event, hint):
+    if event.get("tags", {}).get("alb_auth_failure"):
+        # A rejected request can still carry private form and query values.
+        event.pop("request", None)
+        event.pop("breadcrumbs", None)
+        return event
     headers = event.get("request", {}).get("headers", {})
     for name in headers:
         if name.lower().startswith("x-amzn-oidc-"):

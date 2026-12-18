@@ -17,6 +17,25 @@ class KeyUnavailable(Exception):
     """The regional ALB signing key could not be retrieved."""
 
 
+class _InvalidALBToken(jwt.InvalidTokenError):
+    """A fixed diagnostic label, never a value from the request."""
+
+
+def failure_reason(error):
+    # PyJWT exception messages can contain untrusted token contents.
+    if isinstance(error, _InvalidALBToken):
+        return str(error)
+    if isinstance(error, jwt.MissingRequiredClaimError):
+        return "missing audience" if error.claim == "aud" else "missing subject"
+    return {
+        jwt.InvalidSignatureError: "invalid signature",
+        jwt.ExpiredSignatureError: "expired token",
+        jwt.exceptions.InvalidSubjectError: "invalid subject",
+        jwt.InvalidAudienceError: "invalid audience",
+        jwt.ImmatureSignatureError: "token not yet valid",
+    }.get(type(error), "malformed token")
+
+
 @cache.memoize(timeout=3600)
 def _public_key(region, kid):
     """Cache only validated PEM bytes. Cryptography key objects cannot be pickled."""
@@ -27,7 +46,7 @@ def _public_key(region, kid):
             allow_redirects=False,
         )
         if response.status_code == 404:
-            raise jwt.InvalidTokenError("Unknown signing key")
+            raise _InvalidALBToken("unknown signing key")
         if response.status_code != 200:
             raise KeyUnavailable
         key = load_pem_public_key(response.content)
@@ -46,27 +65,31 @@ def verified_profile(token):
     header = jwt.get_unverified_header(token)
     kid = header.get("kid")
     # Check ALB metadata before key lookup. Only the configured ARN selects the region.
-    if (
-        header.get("alg") != "ES256"
-        or header.get("signer") != arn
-        or header.get("iss") != config["INTERNAL_ACCESS_ISSUER"]
-        or header.get("client") != config["INTERNAL_ACCESS_CLIENT_ID"]
-        or not isinstance(kid, str)
-        or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", kid)
-        or not re.fullmatch(r"[0-9]{1,12}", str(header.get("exp")))
-        or int(header["exp"]) <= time.time()
+    for field, expected, reason in (
+        ("alg", "ES256", "invalid algorithm"),
+        ("signer", arn, "signer mismatch"),
+        ("iss", config["INTERNAL_ACCESS_ISSUER"], "issuer mismatch"),
+        ("client", config["INTERNAL_ACCESS_CLIENT_ID"], "client ID mismatch"),
     ):
-        raise jwt.InvalidTokenError("Invalid ALB header")
+        if header.get(field) != expected:
+            raise _InvalidALBToken(reason)
+    if not isinstance(kid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", kid):
+        raise _InvalidALBToken("invalid key ID")
+    if not re.fullmatch(r"[0-9]{1,12}", str(header.get("exp"))):
+        raise _InvalidALBToken("invalid expiry")
+    if int(header["exp"]) <= time.time():
+        raise jwt.ExpiredSignatureError("Expired ALB header")
 
     profile = jwt.decode(
         token,
         _public_key(arn.split(":")[3], kid),
         algorithms=["ES256"],
+        audience=config["INTERNAL_ACCESS_CLIENT_ID"],
         options={"require": ["sub"]},
     )
     # A cold key lookup may have taken us past the signed deadline.
     if int(header["exp"]) <= time.time():
         raise jwt.ExpiredSignatureError("Expired ALB header")
     if not isinstance(profile["sub"], str) or not profile["sub"].strip():
-        raise jwt.InvalidTokenError("Missing subject")
+        raise _InvalidALBToken("invalid subject")
     return profile

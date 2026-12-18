@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 import jwt
 import requests
+import sentry_sdk
 from authlib.common.errors import AuthlibBaseError
 from flask import (
     Blueprint,
@@ -20,7 +21,7 @@ from flask import (
 from is_safe_url import is_safe_url
 from joserfc.errors import JoseError
 
-from application.blueprints.auth.alb import KeyUnavailable, verified_profile
+from application.blueprints.auth import alb
 from application.blueprints.auth.auth_token import current_user
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/auth")
@@ -45,6 +46,11 @@ def validate_login_session():
             session["user"]["is_admin"] = False
 
 
+def _report_alb_failure(reason):
+    sentry_sdk.set_tag("alb_auth_failure", reason)
+    logger.error("ALB authentication failed: %s", reason)
+
+
 def _authenticate_alb_request():
     if request.endpoint in {"static", "base.healthz", "auth.logout", None}:
         return
@@ -60,11 +66,12 @@ def _authenticate_alb_request():
             return
         return _failure("Sign in to use this service.", 401)
     try:
-        profile = verified_profile(token)
-    except KeyUnavailable:
-        logger.warning("ALB signing key unavailable")
+        profile = alb.verified_profile(token)
+    except alb.KeyUnavailable:
+        _report_alb_failure("signing key unavailable")
         return _failure("Sign-in is currently unavailable. Try again later.", 503)
-    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
+    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError) as error:
+        _report_alb_failure(alb.failure_reason(error))
         return _failure("Sign-in could not be verified.", 401)
     # The ALB can authenticate cross-site submissions without a Manage cookie.
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
