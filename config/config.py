@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import base64
 import os
+import re
 from datetime import timedelta
 from urllib.parse import urlsplit
 
@@ -27,6 +28,10 @@ class Config:
     SQLALCHEMY_DATABASE_URI = DATABASE_URL
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     INTERNAL_ACCESS_CLIENT_ID = os.getenv("INTERNAL_ACCESS_CLIENT_ID")
+    ALB_ARN = os.getenv("ALB_ARN")
+    INTERNAL_ACCESS_ALB_COOKIE_NAME = os.getenv(
+        "INTERNAL_ACCESS_ALB_COOKIE_NAME", "AWSELBAuthSessionCookie"
+    )
     INTERNAL_ACCESS_CLIENT_SECRET = os.getenv("INTERNAL_ACCESS_CLIENT_SECRET")
     INTERNAL_ACCESS_ISSUER = os.getenv(
         "INTERNAL_ACCESS_ISSUER", "https://sso.service.security.gov.uk"
@@ -133,6 +138,7 @@ class DevelopmentConfig(Config):
 class TestConfig(Config):
     ENV = "test"
     AUTHENTICATION_ON = False
+    ALB_ARN = None
     DEBUG = True
     TESTING = True
     SECRET_KEY = "testing"
@@ -166,10 +172,28 @@ def configure_auth_signing_key(config):
 def validate_internal_access_config(config):
     if not config.get("AUTHENTICATION_ON", True):
         return
-    for name in ("INTERNAL_ACCESS_CLIENT_ID", "INTERNAL_ACCESS_CLIENT_SECRET"):
+    required = ["INTERNAL_ACCESS_CLIENT_ID"]
+    urls = ["INTERNAL_ACCESS_ISSUER"]
+    arn = config.get("ALB_ARN")
+    if arn is not None:
+        if not re.fullmatch(
+            r"arn:aws:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:"
+            r"loadbalancer/app/[a-zA-Z0-9-]+/[a-f0-9]{16}",
+            arn,
+        ):
+            raise ValueError("ALB_ARN must identify an application load balancer")
+        cookie = config["INTERNAL_ACCESS_ALB_COOKIE_NAME"]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", cookie) or cookie == config.get(
+            "SESSION_COOKIE_NAME"
+        ):
+            raise ValueError("Invalid INTERNAL_ACCESS_ALB_COOKIE_NAME")
+    else:
+        required.append("INTERNAL_ACCESS_CLIENT_SECRET")
+        urls.append("INTERNAL_ACCESS_CALLBACK_URL")
+    for name in required:
         if not config.get(name):
             raise ValueError(f"{name} is required when authentication is enabled")
-    for name in ("INTERNAL_ACCESS_ISSUER", "INTERNAL_ACCESS_CALLBACK_URL"):
+    for name in urls:
         value = config.get(name) or ""
         try:
             url = urlsplit(value)

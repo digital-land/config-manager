@@ -49,6 +49,19 @@ def configure_logging(app):
     app.logger.setLevel(log_level)
 
 
+def _filter_alb_headers(event, hint):
+    if event.get("tags", {}).get("alb_auth_failure"):
+        # A rejected request can still carry private form and query values.
+        event.pop("request", None)
+        event.pop("breadcrumbs", None)
+        return event
+    headers = event.get("request", {}).get("headers", {})
+    for name in headers:
+        if name.lower().startswith("x-amzn-oidc-"):
+            headers[name] = "[Filtered]"
+    return event
+
+
 def register_sentry(app):
     """
     Initialise Sentry error reporting, if a DSN has been configured
@@ -67,6 +80,9 @@ def register_sentry(app):
         profiles_sample_rate=app.config.get("SENTRY_PROFILES_SAMPLE_RATE"),
         debug=app.config.get("SENTRY_DEBUG"),
         enable_logs=True,
+        before_send=_filter_alb_headers,
+        before_send_transaction=_filter_alb_headers,
+        include_local_variables=False,
         # send_default_pii is left off (the SDK default). Turning it on would not
         # identify the user anyway - Sentry's Flask integration reads the user from
         # flask_login, which this app doesn't use - but it would attach cookies,
