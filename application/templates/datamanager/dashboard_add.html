@@ -38,7 +38,7 @@ endblock %}
       {% set environment_error = errors.get('endpoint_url') %}
       {% set authoritative_error = errors.get('authoritative') %}
 
-      {% if organisation_error or documentation_error or dataset_error or environment_error or errors.start_date or authoritative_error or errors.get('authoritative_organisation') %}
+      {% if errors %}
       <div class="govuk-error-summary" role="alert" data-module="govuk-error-summary">
         <h2 class="govuk-error-summary__title">There is a problem</h2>
         <div class="govuk-error-summary__body">
@@ -49,6 +49,7 @@ endblock %}
             {% if documentation_error %}<li><a href="#documentation-url">Enter a valid documentation URL</a></li>{%
             endif %}
             {% if errors.start_date %}<li><a href="#start-day">Enter a valid start date</a></li>{% endif %}
+            {% if errors.get('licence') %}<li><a href="#licence">Select a valid licence</a></li>{% endif %}
             {% if authoritative_error %}<li><a href="#authoritative">Select whether this is the authoritative source</a></li>{% endif %}
             {% if errors.get('authoritative_organisation') %}<li><a href="#authoritative-organisation">{{ errors.authoritative_organisation }}</a></li>{% endif %}
           </ul>
@@ -151,7 +152,7 @@ endblock %}
       </div>
 
       <!-- Documentation URL -->
-      {% set is_documentation_readonly = is_magic_link_prefilled and form.get('documentation_url') %}
+      {% set is_documentation_readonly = is_magic_link_prefilled and form.get('documentation_url') and not documentation_error %}
       <div class="govuk-form-group {% if documentation_error %}govuk-form-group--error{% endif %}">
         {{ govukInput({
         'label': { 'text': 'Documentation URL' },
@@ -160,15 +161,8 @@ endblock %}
         'value': form.get('documentation_url', ''),
         'classes': 'app-text-input__readonly' if is_documentation_readonly else '',
         'hint': { 'text': magic_link_hint } if is_documentation_readonly else None,
-        'attributes': {
-        'pattern': '(^$)|https?://.*\\.(gov\\.uk|org\\.uk)(/.*)?',
-        'title': 'Must be a valid URL ending in .gov.uk or .org.uk if provided',
-        'readonly': 'readonly'
-        } if is_documentation_readonly else {
-        'pattern': '(^$)|https?://.*\\.(gov\\.uk|org\\.uk)(/.*)?',
-        'title': 'Must be a valid URL ending in .gov.uk or .org.uk if provided'
-        },
-        'errorMessage': ( { 'text': 'Enter a valid documentation URL ending in .gov.uk or .org.uk' } if
+        'attributes': { 'readonly': 'readonly' } if is_documentation_readonly else {},
+        'errorMessage': ( { 'text': 'Enter a valid HTTP or HTTPS documentation URL' } if
         documentation_error else None )
         }) }}
       </div>
@@ -205,6 +199,7 @@ endblock %}
         {{ govukSelect({
         'id': 'licence',
         'name': 'licence',
+        'errorMessage': {'text': 'Select a valid licence'} if errors.get('licence') else None,
         'label': { 'text': 'Data is provided under which licence?' },
         'items': [
           { 'value': 'ogl3', 'text': 'OGL3 (Open Government Licence)', 'selected': form.get('licence', 'ogl3') == 'ogl3' },
