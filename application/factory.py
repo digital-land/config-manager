@@ -16,6 +16,24 @@ load_dotenv()
 
 DIGITAL_LAND_GITHUB_URL = "https://raw.githubusercontent.com/digital-land"
 
+# Inline <script>/<style> must carry nonce="{{ csp_nonce() }}"; Talisman adds
+# the per-request nonce to script-src and style-src.
+CONTENT_SECURITY_POLICY = {
+    "default-src": "'self'",
+    "script-src": [
+        "'self'",
+        "https://unpkg.com/maplibre-gl@3.6.2/",  # loaded by map.js
+        "https://www.google-analytics.com",  # digital-land-frontend base layout
+    ],
+    "style-src": ["'self'", "https://unpkg.com/maplibre-gl@3.6.2/"],
+    "style-src-attr": "'unsafe-inline'",  # templates use style="" attributes
+    "img-src": ["'self'", "data:", "blob:", "https://api.maptiler.com"],
+    "connect-src": ["'self'", "https://api.maptiler.com"],
+    "worker-src": ["'self'", "blob:"],  # MapLibre workers
+    "object-src": "'none'",
+    "base-uri": "'self'",
+}
+
 
 def configure_logging(app):
     """
@@ -212,34 +230,18 @@ def register_extensions(app):
         },
     )
 
-    if app.config["ENV"] == "production":
-        # content security policy for talisman
-        # SELF = "'self'"
-        # csp = {
-        #     "font-src": SELF,
-        #     "script-src": [
-        #         SELF,
-        #         "*.google-analytics.com",
-        #         "'sha256-+6WnXIl4mbFTCARd8N3COQmT3bJJmo32N8q8ZSQAIcU='",
-        #         "'sha256-vTIO5fI4O36AP9+OzV3oS3SxijRPilL7mJYDUwnwwqk='",
-        #         "'sha256-icLIt+1VXFav7q50YdfAHSFYWsMvSawaYWwo5ocWp5A='",
-        #         "'sha256-ACotEtBlkqjCUAsddlA/3p2h7Q0iHuDXxk577uNsXwA='",
-        #     ],
-        #     "style-src": [
-        #         SELF,
-        #         "'unsafe-hashes'",
-        #         "'sha256-biLFinpqYMtWHmXfkA1BPeCY0/fNt46SAZ+BBk5YUog='",
-        #     ],
-        #     "default-src": SELF,
-        #     "connect-src": [SELF, "*.google-analytics.com", "*.doubleclick.net"],
-        #     "img-src": [SELF, "*.google.co.uk", "*.google.com"],
-        # }
-
-        talisman.init_app(
-            app,
-            content_security_policy=None,
-            # content_security_policy_nonce_in=["script-src", "style-src"],
-        )
+    # Always on so CSP (and csp_nonce() in templates) works everywhere.
+    # Deployed environments all use config.Config and enforce HTTPS; local
+    # development and tests run over plain HTTP.
+    local = app.config["ENV"] in ("development", "test")
+    talisman.init_app(
+        app,
+        force_https=not local,
+        strict_transport_security=not local,
+        session_cookie_secure=app.config["SESSION_COOKIE_SECURE"],
+        content_security_policy=CONTENT_SECURITY_POLICY,
+        content_security_policy_nonce_in=["script-src", "style-src"],
+    )
 
 
 def register_templates(app):

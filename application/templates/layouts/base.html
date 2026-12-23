@@ -3,6 +3,8 @@
 {%- from "govuk_frontend_jinja/components/phase-banner/macro.html" import govukPhaseBanner -%}
 {%- from "govuk_frontend_jinja/components/footer/macro.html" import govukFooter -%}
 {% extends 'digital-land-frontend/layouts/base.jinja' %}
+{# Used by the GOV.UK template's inline js-enabled script #}
+{% set cspNonce = csp_nonce() %}
 {% from 'macro/data-item.html' import appDataItem %}
 
 {% block cookieBanner %}
@@ -13,7 +15,7 @@
 {% block stylesheets %}
 <link rel="stylesheet" href="/static/stylesheets/application.css">
 <!-- <link rel="stylesheet" href="{{ url_for('static', filename='src/css/application.css') }}"> -->
-<style {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<style nonce="{{ csp_nonce() }}">
   .govuk-required {
     color: #d4351c;
   }
@@ -48,13 +50,19 @@
 {% endblock mastHead %}
 
 {% block beforeContent %}
-<script>
+<script nonce="{{ csp_nonce() }}">
   // Ensure the body class is added before GOV.UK Frontend initialises
   (function () {
     if (document.body && !document.body.classList.contains('govuk-frontend-supported')) {
       document.body.classList.add('govuk-frontend-supported');
     }
   })();
+  // Opens the hidden CSV file input (CSP blocks inline onclick)
+  document.addEventListener('click', function (event) {
+    if (event.target.closest('[data-csv-upload-trigger]')) {
+      document.getElementById('csv-file-upload').click();
+    }
+  });
 </script>
 {% if session['user'] %}
 {% from 'components/user-bar.html' import appUserBar %}
@@ -88,6 +96,21 @@
   }
 }) }}
 {% endblock footerContent %}
+
+{# Upstream blocks re-declared to add the CSP nonce #}
+{% block govScripts %}
+<script src="{{ assetPath | default('/assets') }}/javascripts/govuk/govuk-frontend.js"></script>
+<script nonce="{{ csp_nonce() }}">
+  window.GOVUKFrontend.initAll();
+</script>
+{% endblock govScripts %}
+
+{% block digitalLandScripts %}
+<script src="{{ assetPath | default('/assets') }}/javascripts/digital-land-frontend.js"></script>
+<script nonce="{{ csp_nonce() }}">
+  window.DLFrontend.initAll();
+</script>
+{% endblock digitalLandScripts %}
 
 {% block content %}
 <h1 class="govuk-heading-xl">{{ title|default('Index') }}</h1>

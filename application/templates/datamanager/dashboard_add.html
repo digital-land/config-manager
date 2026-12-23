@@ -21,7 +21,7 @@ endblock %}
       <form method="post" action="{{ url_for('datamanager.dashboard_add_import') }}" enctype="multipart/form-data" style="margin:0;">
         <input type="hidden" name="mode" value="parse">
         <input type="file" name="csv_file" id="csv-file-upload" accept=".csv" style="display:none;" {% if is_magic_link_prefilled %}disabled{% endif %}>
-        <button type="button" class="govuk-button govuk-!-margin-bottom-0" onclick="document.getElementById('csv-file-upload').click()" {% if is_magic_link_prefilled %}disabled aria-disabled="true"{% endif %}>Upload CSV file</button>
+        <button type="button" class="govuk-button govuk-!-margin-bottom-0" data-csv-upload-trigger {% if is_magic_link_prefilled %}disabled aria-disabled="true"{% endif %}>Upload CSV file</button>
       </form>
     </div>
     {% endif %}
@@ -277,10 +277,10 @@ endblock %}
   </div>
 </div>
 {% endblock %}
-<!-- {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %} -->
+<!-- nonce="{{ csp_nonce() }}" -->
 {% block pageScripts %}
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %} src="{{ url_for('static', filename='javascripts/accessible-autocomplete.min.js') }}"></script>
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<script nonce="{{ csp_nonce() }}" src="{{ url_for('static', filename='javascripts/accessible-autocomplete.min.js') }}"></script>
+<script nonce="{{ csp_nonce() }}">
   document.addEventListener("DOMContentLoaded", function() {
     const authoritative = document.getElementById('authoritative');
     const ownerGroup = document.getElementById('authoritative-organisation-group');
