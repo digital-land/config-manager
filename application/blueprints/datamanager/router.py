@@ -19,6 +19,7 @@ from application.db.models import RequestMeta, ServiceLock
 from application.extensions import db
 
 from .controllers.form import (
+    _valid_documentation_url,
     handle_dashboard_get,
     handle_dashboard_add,
     handle_dashboard_add_import,
@@ -72,6 +73,9 @@ logger = logging.getLogger(__name__)
 datamanager_bp.errorhandler(Exception)(handle_error)
 datamanager_bp.context_processor(inject_now)
 datamanager_bp.add_app_template_global(generate_csrf, "csrf_token")
+datamanager_bp.add_app_template_test(
+    _valid_documentation_url, "valid_documentation_url"
+)
 assign_entities_bp.errorhandler(Exception)(handle_error)
 assign_entities_bp.context_processor(inject_now)
 
@@ -320,15 +324,10 @@ def add_data_confirm_async(request_id):
     # the confirm may still be blocked (stale/clash/already-submitted). The actual
     # dispatch is logged by trigger_add_data_async_workflow.
     logger.info(f"Confirm received for request_id: {request_id}")
-    return_url = request.form.get("return_url") or None
     override = request.form.get("override") == "true"
 
     try:
-        return handle_add_data_confirm(
-            request_id,
-            return_url=return_url,
-            override=override,
-        )
+        return handle_add_data_confirm(request_id, override=override)
     except ControllerError as e:
         return render_template("datamanager/error.html", message=e.message)
 

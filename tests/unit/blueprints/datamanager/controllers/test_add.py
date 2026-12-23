@@ -1,8 +1,14 @@
 import re
+from html.parser import HTMLParser
 from unittest.mock import patch
+
+import pytest
 
 from tests.reviews import reviewed_comparison
 
+from application.blueprints.datamanager.controllers.request_meta import (
+    record_source_flow,
+)
 from application.blueprints.datamanager.services.github import (
     GitHubAppError,
     GitHubWorkflowError,
@@ -23,6 +29,33 @@ PENDING_ADD_DATA_RESULT = {
 
 
 class TestEntitiesPreviewRoute:
+    @pytest.mark.parametrize(
+        "url,linked",
+        [("https://example.org/docs?a=1&b=2", True), ("data:text/plain,old", False)],
+    )
+    @patch("application.blueprints.datamanager.router.fetch_request")
+    def test_stored_documentation_link(self, fetch, client, url, linked):
+        hrefs, text = [], []
+
+        class Preview(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag == "a":
+                    hrefs.append(dict(attrs).get("href"))
+
+            def handle_data(self, data):
+                text.append(data)
+
+        result = completed("source-link")
+        result["response"]["data"]["source-summary"] = {
+            "new_source_entry": {"documentation-url": url}
+        }
+        fetch.return_value = result
+        response = client.get("/datamanager/add-data/source-link/entities")
+        assert response.status_code == 200
+        Preview().feed(response.text)
+        assert url in "".join(text)
+        assert (url in hrefs) is linked
+
     def test_renders_loading_template_when_pending(self, client):
         with patch(
             "application.blueprints.datamanager.router.fetch_request",
@@ -124,7 +157,11 @@ class TestAddDataConfirmRoute:
         ) as dispatch:
             response = client.post(
                 "/datamanager/add-data/confirm-success-id/confirm-async",
-                data={"github_branch": "other", "source_flow": "assign_entities"},
+                data={
+                    "github_branch": "other",
+                    "source_flow": "assign_entities",
+                    "return_url": "https://untrusted.invalid/",
+                },
             )
         assert dispatch.call_args.kwargs["github_branch"] is None
         assert response.status_code == 200
@@ -133,6 +170,7 @@ class TestAddDataConfirmRoute:
         )
         assert b'href="/datamanager/"' in response.data
         assert b"Add more data" in response.data
+        assert b"untrusted.invalid" not in response.data
 
     def test_assign_entities_success_ignores_return_url(self, client):
         reviewed_comparison(client, "confirm-assign-linkback")
@@ -263,10 +301,28 @@ class TestAddDataConfirmRoute:
         with patch(f"{_CONFIRM}.trigger_add_data_async_workflow") as trigger:
             reviewed_comparison(client, "idem-dispatched")
             response = client.post(
-                "/datamanager/add-data/idem-dispatched/confirm-async"
+                "/datamanager/add-data/idem-dispatched/confirm-async",
+                data={"return_url": "//untrusted.invalid/"},
             )
         assert response.status_code == 200
         assert b"already" in response.data.lower()
+        assert b"untrusted.invalid" not in response.data
+        assert b'href="/datamanager/"' in response.data
+        trigger.assert_not_called()
+
+    @patch(f"{_CONFIRM}.trigger_add_data_async_workflow")
+    @patch(f"{_CONFIRM}.fetch_request")
+    def test_stale_assignment_uses_stored_summary(self, fetch, trigger, client):
+        record_source_flow("stale-assign", "assign_entities")
+        reviewed_comparison(client, "stale-assign")
+        fetch.return_value = completed("stale-assign", branch="config-manager-update")
+        params = fetch.return_value["params"]
+        params["return_endpoint"] = "assign_entities.flagged_resources_summary"
+        response = client.post(
+            "/datamanager/add-data/stale-assign/confirm-async",
+            data={"return_url": "/datamanager/"},
+        )
+        assert b'href="/assign-entities/resources"' in response.data
         trigger.assert_not_called()
 
     def test_blocks_when_no_baseline_on_shared_branch(self, client):

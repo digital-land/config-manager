@@ -122,7 +122,11 @@
           <div class="govuk-summary-list__row">
             <dt class="govuk-summary-list__key">Documentation URL</dt>
             <dd class="govuk-summary-list__value" style="word-break: break-all">
-              <a href="{{ source_summary.documentation_url }}" class="govuk-link" target="_blank" rel="noopener noreferrer">{{ source_summary.documentation_url }}</a>
+              {% if source_summary.documentation_url is valid_documentation_url %}
+                <a href="{{ source_summary.documentation_url }}" class="govuk-link" target="_blank" rel="noopener noreferrer">{{ source_summary.documentation_url }}</a>
+              {% else %}
+                {{ source_summary.documentation_url }}
+              {% endif %}
             </dd>
           </div>
         </dl>
@@ -287,7 +291,6 @@
       {% if can_confirm %}
       <form method="post" id="confirm-form" action="{{ url_for('datamanager.add_data_confirm_async', request_id=request_id) }}">
         <input type="hidden" name="endpoint_signature" value="{{ endpoint_signature }}">
-        <input type="hidden" name="return_url" value="{{ return_url or url_for('datamanager.dashboard_get') }}">
         <button type="submit" class="govuk-button" data-module="govuk-button" id="confirm-submit">
           {% if github_branch %}Add to existing branch on GitHub{% else %}Create new branch and Add to GitHub{% endif %}
         </button>

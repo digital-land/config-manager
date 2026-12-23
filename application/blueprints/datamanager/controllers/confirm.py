@@ -124,11 +124,7 @@ def _render_entity_clash(
     )
 
 
-def handle_add_data_confirm(
-    request_id,
-    return_url: str | None = None,
-    override: bool = False,
-):
+def handle_add_data_confirm(request_id, *, override: bool = False):
     request_meta = db.session.get(RequestMeta, request_id)
     if not request_meta or request_meta.source_flow not in (
         "add_data",
@@ -136,6 +132,7 @@ def handle_add_data_confirm(
     ):
         raise ControllerError("This assessment was not created by Manage.")
     source_flow = request_meta.source_flow
+    return_url = None
     if request_meta.dispatched_at:
         return _render_already_submitted(source_flow, return_url)
 
@@ -147,6 +144,12 @@ def handle_add_data_confirm(
         ) from exc
 
     github_branch = assessment_branch(request_id, req)
+    summary_endpoint = "assign_entities.flagged_resources_summary"
+    if (
+        source_flow == "assign_entities"
+        and req["params"].get("return_endpoint") == summary_endpoint
+    ):
+        return_url = url_for(summary_endpoint)
     collection = req["params"]["collection"]
     endpoints_to_retire, endpoints_to_unretire = validated_selection(req, request_meta)
     signature = selection_signature(
@@ -295,12 +298,9 @@ def handle_add_data_confirm(
                 _confirm_user_login(),
             )
 
-    # On success, assign-entities returns to its summary page; add-data to the
-    # dashboard (or the caller's return_url).
-    if source_flow == "assign_entities":
-        success_return_url = url_for("assign_entities.flagged_resources_summary")
+        success_return_url = url_for(summary_endpoint)
     else:
-        success_return_url = return_url or url_for("datamanager.dashboard_get")
+        success_return_url = url_for("datamanager.dashboard_get")
     logger.info(f"Successfully triggered async workflow for request_id: {request_id}")
     return render_template(
         "datamanager/add-data-success.html",

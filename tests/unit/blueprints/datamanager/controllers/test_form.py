@@ -193,6 +193,17 @@ class TestDashboardGetMagicLinkData:
 
 
 class TestDashboardGetImportData:
+    def test_invalid_import_date_does_not_default_to_today(self, client):
+        with patch(f"{FORM}.get_dataset_name", return_value="Tree"):
+            response = client.get(
+                "/datamanager/?import_data=true&start_date=2025-02-29"
+            )
+        assert 'href="#start-day"' in response.text
+        assert (
+            'name="start_year" type="text" inputmode="numeric" value=""'
+            in response.text
+        )
+
     def test_returns_200_and_prefills_form(self, client):
         with patch(
             "application.blueprints.datamanager.controllers.form.get_dataset_name",
@@ -436,6 +447,26 @@ class TestDashboardAddPost:
 
 
 class TestDashboardAddImportPost:
+    @pytest.mark.parametrize(
+        "column,value,error",
+        [
+            ("documentation-url", "file:///docs", "Invalid documentation-url"),
+            ("documentation-url", "https://example.org/a,b", "extra columns"),
+            ("licence", "=invalid", "Invalid licence"),
+            ("start-date", "2025-02-29", "Invalid start-date"),
+        ],
+    )
+    def test_invalid_import(self, client, column, value, error):
+        row = (
+            f"organisation,pipelines,endpoint-url,{column}\n"
+            f"local-authority:ABC,tree,https://example.org/data,{value}"
+        )
+        response = client.post(
+            "/datamanager/import", data={"mode": "parse", "csv_data": row}
+        )
+        assert response.status_code == 200
+        assert error in response.text
+
     def test_file_upload_with_valid_single_row_csv_redirects(self, client):
         csv_content = (
             b"organisation,pipelines,endpoint-url,documentation-url,licence,start-date\n"
@@ -598,6 +629,50 @@ class TestHandleAddData:
             },
         )
         assert response.status_code == 200
+
+    @pytest.mark.parametrize("stage", ["dashboard", "form", "saved"])
+    @pytest.mark.parametrize(
+        "field,value,anchor",
+        [
+            ("licence", "=invalid", "licence"),
+            ("licence", "unknown", "licence"),
+            ("documentation_url", "file:///docs", "documentation-url"),
+            ("documentation_url", "https:///missing", "documentation-url"),
+            ("documentation_url", "https://example.org/\npath", "documentation-url"),
+            ("documentation_url", "https://example.org:bad", "documentation-url"),
+            ("start_date", "2025-02-29", "start-day"),
+        ],
+    )
+    def test_invalid_metadata(self, client, stage, field, value, anchor):
+        fields = {
+            "licence": "ogl3",
+            "documentation_url": "https://example.org",
+            "start_date": "2024-02-29",
+            field: value,
+        }
+        if stage == "saved":
+            fields.update(check_request_id="check", authoritative=True, github_new=True)
+            with client.session_transaction() as sess:
+                sess["add_data_fields"] = fields
+            fields = {"use_saved": "true"}
+        else:
+            year, month, day = fields.pop("start_date").split("-")
+            fields.update(start_year=year, start_month=month, start_day=day)
+            fields.update(authoritative="yes", github_new="true")
+
+        with patch(f"{FORM}.submit_request", return_value="new-id") as submit:
+            if stage == "dashboard":
+                fields.update(dataset="Tree", organisation="local-authority:ABC")
+                fields["endpoint_url"] = "https://example.org/data"
+                with patch(f"{FORM}.get_dataset_id", return_value="tree"), patch(
+                    f"{FORM}.get_collection_id", return_value="tree"
+                ), patch(f"{FORM}.is_valid_organisation", return_value=True):
+                    response = client.post("/datamanager/", data=fields)
+            else:
+                response = post_transform(client, "check", **fields)
+        assert response.status_code == 200
+        assert f'href="#{anchor}"' in response.text
+        submit.assert_not_called()
 
     def test_post_valid_all_fields_redirects_to_entities_preview(self, client):
         with client.session_transaction() as sess:

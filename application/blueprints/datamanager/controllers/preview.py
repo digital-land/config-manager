@@ -1,9 +1,6 @@
 import logging
 
-from flask import (
-    render_template,
-    url_for,
-)
+from flask import render_template
 
 from application.db.models import RequestMeta
 from application.extensions import db
@@ -230,13 +227,6 @@ def handle_entities_preview(request_id, req):
     github_branch = params.get("github_branch") or None
     request_meta = db.session.get(RequestMeta, request_id)
     source_flow = (request_meta.source_flow if request_meta else None) or "add_data"
-    return_endpoint = params.get("return_endpoint")
-    if return_endpoint:
-        return_url = url_for(return_endpoint)
-    elif source_flow == "assign_entities":
-        return_url = url_for("assign_entities.flagged_resources_start")
-    else:
-        return_url = url_for("datamanager.dashboard_get")
 
     # Retire endpoint details
     endpoints_to_retire, endpoints_to_unretire = validated_selection(req, request_meta)
@@ -287,7 +277,6 @@ def handle_entities_preview(request_id, req):
         can_confirm=has_review("comparison", request_id),
         github_branch=github_branch,
         source_flow=source_flow,
-        return_url=return_url,
         retire_summary=retire_summary,
         unretire_summary=unretire_summary,
         old_entity_table_params=old_entity_table_params,

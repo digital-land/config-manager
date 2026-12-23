@@ -1,8 +1,9 @@
 import csv
 import logging
 import re
-from datetime import date, datetime
+from datetime import date
 from io import StringIO
+from urllib.parse import urlsplit
 
 from flask import (
     abort,
@@ -45,6 +46,46 @@ from ..services.organisation import (
 logger = logging.getLogger(__name__)
 
 
+def _valid_documentation_url(value):
+    # urlsplit silently removes tabs and newlines.
+    if not isinstance(value, str) or re.search(r'[\s\x00-\x1f\x7f\\<>"\x60]', value):
+        return False
+    try:
+        url = urlsplit(value)
+        url.port  # Validate the port if present.
+        if url.scheme not in ("http", "https") or url.username is not None:
+            return False
+        return bool(url.hostname) and "%" not in url.hostname
+    except ValueError:
+        return False
+
+
+def _validate_source_fields(doc_url, licence, start_date, *, required=False):
+    errors = {}
+    if (required or doc_url) and not _valid_documentation_url(doc_url):
+        errors["documentation_url"] = True
+    if (required or licence) and licence not in ("ogl3", "odc-by", "cc0"):
+        errors["licence"] = True
+    if (required or start_date) and not _parse_start_date(start_date):
+        errors["start_date"] = True
+    return errors
+
+
+def _form_start_date(form, errors):
+    day, month, year = (
+        form.get(f"start_{part}", "").strip() for part in ("day", "month", "year")
+    )
+    if not (day or month or year):
+        return None
+    try:
+        if not all(part.isdecimal() for part in (day, month, year)):
+            raise ValueError
+        return date(int(year), int(month), int(day)).isoformat()
+    except (ValueError, OverflowError):
+        errors["start_date"] = True
+        return None
+
+
 def _organisation_display_name(org_code: str, org_values: list) -> str:
     for org in org_values:
         if org.get("code") == org_code:
@@ -83,7 +124,7 @@ def _authoritative_organisation(form, org_values, errors, source_organisation):
 
 def handle_dashboard_get():
     form = {}
-    errors = {}
+    start_date = None
     org_values = []
     dataset_input = ""
     request_id = ""
@@ -163,22 +204,13 @@ def handle_dashboard_get():
         }
 
         start_date = request.args.get("start_date", "")
-        if start_date:
-            try:
-                dt = datetime.fromisoformat(start_date)
-                form["start_day"] = str(dt.day)
-                form["start_month"] = str(dt.month)
-                form["start_year"] = str(dt.year)
-            except Exception:
-                pass
-
+        form.update(_parse_start_date(start_date))
         session.pop("import_csv_data", None)
 
-    if (
-        not form.get("start_day")
-        and not form.get("start_month")
-        and not form.get("start_year")
-    ):
+    errors = _validate_source_fields(
+        form.get("documentation_url"), form.get("licence"), start_date
+    )
+    if not start_date:
         today = date.today()
         form["start_day"] = str(today.day)
         form["start_month"] = str(today.month)
@@ -233,18 +265,8 @@ def handle_dashboard_add():
             abort(400, description="Page size must be a positive integer.")
         endpoint_parameters[key] = size
 
-    day = (form.get("start_day") or "").strip()
-    month = (form.get("start_month") or "").strip()
-    year = (form.get("start_year") or "").strip()
-    start_date_str = None
-
-    if all([day, month, year]):
-        try:
-            start_date_str = date(int(year), int(month), int(day)).isoformat()
-        except (ValueError, TypeError):
-            errors["start_date"] = True
-    elif any([day, month, year]):
-        errors["start_date"] = True
+    start_date_str = _form_start_date(form, errors)
+    errors.update(_validate_source_fields(doc_url, licence, start_date_str))
 
     org_warning = form.get("org_warning", "false") == "true"
 
@@ -361,11 +383,15 @@ def handle_dashboard_add_import():
 
         if mode == "parse" and not errors:
             try:
-                reader = csv.DictReader(StringIO(csv_data))
+                reader = csv.DictReader(StringIO(csv_data), restval="")
                 parsed_data = next(reader, None)
 
                 if parsed_data is None:
                     errors["csv_data"] = "No data found in CSV"
+                elif None in parsed_data:
+                    errors["csv_data"] = (
+                        "CSV has extra columns. Quote fields with commas."
+                    )
                 elif next(reader, None) is not None:
                     errors["csv_data"] = "CSV should contain only one row of data"
                 else:
@@ -378,6 +404,13 @@ def handle_dashboard_add_import():
                             f"Missing required fields: {', '.join(missing)}"
                         )
 
+                    doc_url = parsed_data.get("documentation-url", "").strip()
+                    licence = parsed_data.get("licence", "").strip().lower()
+                    start_date = parsed_data.get("start-date", "").strip()
+                    invalid = _validate_source_fields(doc_url, licence, start_date)
+                    if invalid and not errors:
+                        columns = ", ".join(key.replace("_", "-") for key in invalid)
+                        errors["csv_data"] = f"Invalid {columns} in CSV"
                     if not errors:
                         return redirect(
                             url_for(
@@ -386,12 +419,10 @@ def handle_dashboard_add_import():
                                 dataset=parsed_data.get("pipelines", ""),
                                 organisation=parsed_data.get("organisation", ""),
                                 endpoint_url=parsed_data.get("endpoint-url", ""),
-                                documentation_url=parsed_data.get(
-                                    "documentation-url", ""
-                                ),
-                                start_date=parsed_data.get("start-date", ""),
+                                documentation_url=doc_url,
+                                start_date=start_date,
                                 plugin=parsed_data.get("plugin", ""),
-                                licence=parsed_data.get("licence", ""),
+                                licence=licence,
                             )
                         )
 
@@ -414,7 +445,12 @@ def _submit_add_data_preview(request_id, add_data_fields):
         "authoritative": "yes" if add_data_fields["authoritative"] else "no",
         "github_new": "true" if add_data_fields.get("github_new", True) else "false",
     }
-    errors = {}
+    errors = _validate_source_fields(
+        add_data_fields["documentation_url"],
+        add_data_fields["licence"],
+        add_data_fields["start_date"],
+        required=True,
+    )
     org_values = (
         _get_org_values_for_dataset(check_params.get("dataset", ""))
         if add_data_fields.get("authoritative_organisation")
@@ -482,6 +518,8 @@ def _parse_start_date(start_date_str):
         return {}
     try:
         d = date.fromisoformat(start_date_str)
+        if d.isoformat() != start_date_str:
+            return {}
         return {
             "start_day": str(d.day),
             "start_month": str(d.month),
@@ -534,25 +572,18 @@ def handle_add_data(request_id):
     # POST — validate the form submission
     form = request.form.to_dict()
     doc_url = form.get("documentation_url", "").strip()
-    licence = form.get("licence", "").strip()
+    licence = form.get("licence", "").strip().lower()
     authoritative = form.get("authoritative", "").strip().lower() or None
     github_new_raw = form.get("github_new", "").strip()
 
-    d = (form.get("start_day") or "").strip()
-    m = (form.get("start_month") or "").strip()
-    y = (form.get("start_year") or "").strip()
-    start_date = f"{y}-{m.zfill(2)}-{d.zfill(2)}" if (d and m and y) else ""
-
     errors = {}
+    start_date = _form_start_date(form, errors)
+    errors.update(_validate_source_fields(doc_url, licence, start_date, required=True))
     authoritative_organisation = _authoritative_organisation(
         form, org_values, errors, check_params.get("organisationName")
     )
     if authoritative not in ("yes", "no"):
         errors["authoritative"] = True
-    if not doc_url:
-        errors["documentation_url"] = True
-    if not start_date:
-        errors["start_date"] = True
     if github_new_raw not in ("true", "false"):
         errors["github_new"] = True
 
