@@ -16,6 +16,35 @@ load_dotenv()
 
 DIGITAL_LAND_GITHUB_URL = "https://raw.githubusercontent.com/digital-land"
 
+SELF = "'self'"
+NONE = "'none'"
+# MapLibre is loaded from unpkg by map.js; pin the allowance to that version.
+MAPLIBRE = "https://unpkg.com/maplibre-gl@3.6.2/"
+MAPTILER = "https://api.maptiler.com"
+# Loaded by the digital-land-frontend base layout's analytics block.
+GOOGLE_ANALYTICS = "https://www.google-analytics.com"
+
+# Inline <script> and <style> elements must carry nonce="{{ csp_nonce() }}";
+# Talisman appends the per-request nonce to script-src and style-src.
+CONTENT_SECURITY_POLICY = {
+    "default-src": SELF,
+    "script-src": [SELF, MAPLIBRE, GOOGLE_ANALYTICS],
+    "style-src": [SELF, MAPLIBRE],
+    # Templates still use style="" attributes widely. Attribute styles cannot
+    # run script, so allow them without weakening <style> elements.
+    "style-src-attr": "'unsafe-inline'",
+    "img-src": [SELF, "data:", "blob:", MAPTILER, GOOGLE_ANALYTICS],
+    "font-src": SELF,
+    "connect-src": [SELF, MAPTILER, GOOGLE_ANALYTICS],
+    # MapLibre renders tiles in blob: web workers.
+    "worker-src": [SELF, "blob:"],
+    "child-src": [SELF, "blob:"],
+    "object-src": NONE,
+    "base-uri": SELF,
+    "form-action": SELF,
+    "frame-ancestors": NONE,
+}
+
 
 def configure_logging(app):
     """
@@ -150,8 +179,13 @@ def register_context_processors(app):
     Add template context variables and functions
     """
 
+    from flask import has_request_context, request
+
     def base_context_processor():
-        return {"assetPath": "/static"}
+        # govuk_frontend_jinja's page template reads cspNonce for its inline
+        # js-enabled script; Talisman sets request.csp_nonce per request.
+        nonce = getattr(request, "csp_nonce", None) if has_request_context() else None
+        return {"assetPath": "/static", "cspNonce": nonce}
 
     app.context_processor(base_context_processor)
 
@@ -212,34 +246,17 @@ def register_extensions(app):
         },
     )
 
-    if app.config["ENV"] == "production":
-        # content security policy for talisman
-        # SELF = "'self'"
-        # csp = {
-        #     "font-src": SELF,
-        #     "script-src": [
-        #         SELF,
-        #         "*.google-analytics.com",
-        #         "'sha256-+6WnXIl4mbFTCARd8N3COQmT3bJJmo32N8q8ZSQAIcU='",
-        #         "'sha256-vTIO5fI4O36AP9+OzV3oS3SxijRPilL7mJYDUwnwwqk='",
-        #         "'sha256-icLIt+1VXFav7q50YdfAHSFYWsMvSawaYWwo5ocWp5A='",
-        #         "'sha256-ACotEtBlkqjCUAsddlA/3p2h7Q0iHuDXxk577uNsXwA='",
-        #     ],
-        #     "style-src": [
-        #         SELF,
-        #         "'unsafe-hashes'",
-        #         "'sha256-biLFinpqYMtWHmXfkA1BPeCY0/fNt46SAZ+BBk5YUog='",
-        #     ],
-        #     "default-src": SELF,
-        #     "connect-src": [SELF, "*.google-analytics.com", "*.doubleclick.net"],
-        #     "img-src": [SELF, "*.google.co.uk", "*.google.com"],
-        # }
-
-        talisman.init_app(
-            app,
-            content_security_policy=None,
-            # content_security_policy_nonce_in=["script-src", "style-src"],
-        )
+    is_production = app.config["ENV"] == "production"
+    talisman.init_app(
+        app,
+        force_https=is_production,
+        strict_transport_security=is_production,
+        session_cookie_secure=app.config.get("SESSION_COOKIE_SECURE", True),
+        content_security_policy=CONTENT_SECURITY_POLICY,
+        content_security_policy_nonce_in=["script-src", "style-src"],
+        content_security_policy_report_only=app.config.get("CSP_REPORT_ONLY", False),
+        content_security_policy_report_uri=app.config.get("CSP_REPORT_URI"),
+    )
 
 
 def register_templates(app):

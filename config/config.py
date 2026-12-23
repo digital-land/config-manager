@@ -42,6 +42,11 @@ class Config:
     SESSION_COOKIE_SAMESITE = "Lax"
     PERMANENT_SESSION_LIFETIME = timedelta(hours=8)
     SESSION_REFRESH_EACH_REQUEST = False
+    # Set CSP_REPORT_ONLY=true (with CSP_REPORT_URI, which Talisman requires)
+    # to send the policy as report-only while checking a deployment for
+    # violations; it is enforced by default.
+    CSP_REPORT_ONLY = os.getenv("CSP_REPORT_ONLY", "false").lower() == "true"
+    CSP_REPORT_URI = os.getenv("CSP_REPORT_URI") or None
     GITHUB_APP_ID = os.getenv("GITHUB_APP_ID")
     GITHUB_APP_INSTALLATION_ID = os.getenv("GITHUB_APP_INSTALLATION_ID")
     GITHUB_APP_PRIVATE_KEY = base64.b64decode(

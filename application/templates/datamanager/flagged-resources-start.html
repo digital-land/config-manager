@@ -22,7 +22,7 @@
       <form method="post" action="{{ url_for('assign_entities.flagged_resources_import') }}" enctype="multipart/form-data" style="margin:0;">
         <input type="hidden" name="mode" value="parse">
         <input type="file" name="csv_file" id="csv-file-upload" accept=".csv" style="display:none;">
-        <button type="button" class="govuk-button govuk-!-margin-bottom-0" onclick="document.getElementById('csv-file-upload').click()">Upload CSV file</button>
+        <button type="button" class="govuk-button govuk-!-margin-bottom-0" data-csv-upload-trigger>Upload CSV file</button>
       </form>
     </div>
 
@@ -96,7 +96,7 @@
 {% endblock %}
 
 {% block pageScripts %}
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<script nonce="{{ csp_nonce() }}">
   document.addEventListener("DOMContentLoaded", function() {
     document.getElementById("csv-file-upload").addEventListener("change", function() {
       if (this.files.length > 0) {

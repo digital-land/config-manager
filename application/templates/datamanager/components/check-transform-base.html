@@ -402,7 +402,7 @@
 {% endblock %}
 
 {% block pageScripts %}{{ super() }}
-<style {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<style nonce="{{ csp_nonce() }}">
   .app-checkbox-header {
     padding-bottom: 10px;
     padding-top: 10px;
@@ -448,7 +448,7 @@
     width: 24px;
   }
 </style>
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<script nonce="{{ csp_nonce() }}">
   var entitySelectedCount = document.getElementById('entity-selected-count');
   var entityCheckboxes = document.querySelectorAll('.entity-selection-checkbox');
   var duplicateCheckboxesForSelection = document.querySelectorAll('.duplicate-checkbox');
@@ -533,7 +533,7 @@
 </script>
 <script src="{{ url_for('static', filename='javascripts/entity-table-tooltip.js') }}"></script>
 {% if geometries %}
-<script>
+<script nonce="{{ csp_nonce() }}">
   window.serverContext = {
     containerId: "map-container",
     geometries: {{ geometries | tojson | safe }},

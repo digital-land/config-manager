@@ -184,7 +184,7 @@
 </div>
 {% endblock %} {% block pageStyles %} {% endblock %} {% block pageScripts %} {{
 super() }} {% if geometries %}
-<script>
+<script nonce="{{ csp_nonce() }}">
   window.serverContext = {
     containerId: "map-container",
     geometries: {{ geometries | tojson | safe }},

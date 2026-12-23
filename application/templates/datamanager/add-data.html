@@ -154,8 +154,8 @@
 </div>
 {% endblock %}
 {% block pageScripts %}
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}"{% endif %} src="{{ url_for('static', filename='javascripts/accessible-autocomplete.min.js') }}"></script>
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}"{% endif %}>
+<script nonce="{{ csp_nonce() }}" src="{{ url_for('static', filename='javascripts/accessible-autocomplete.min.js') }}"></script>
+<script nonce="{{ csp_nonce() }}">
   document.addEventListener('DOMContentLoaded', function () {
     const authoritative = document.getElementById('authoritative');
     const ownerGroup = document.getElementById('authoritative-organisation-group');

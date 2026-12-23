@@ -307,7 +307,7 @@
   </div>
 </div>
 
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<script nonce="{{ csp_nonce() }}">
   (function () {
     var form = document.getElementById("confirm-form");
     if (!form) return;
