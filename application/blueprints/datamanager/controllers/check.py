@@ -28,6 +28,7 @@ from ..services.organisation import (
 )
 from ..utils import (
     build_check_tables,
+    get_page_number,
 )
 from ..utils.configure import (
     build_column_mapping_rows,
@@ -141,6 +142,7 @@ def _issue_tasks(task_log):
 
 
 def handle_check_results(request_id, result):
+    page_number = get_page_number()
     record_review("check", request_id, False)
     # Extract org code
     organisation_code = result.get("params", {}).get("organisationName")
@@ -195,7 +197,6 @@ def handle_check_results(request_id, result):
             error_msg = response_data.get("error").get("errMsg", error_msg)
         raise ControllerError(error_msg)
 
-    page_number = max(1, int(request.args.get("page_number", 1)))
     start_offset = (page_number - 1) * _ROWS_PER_PAGE
     details_incomplete = False
     try:

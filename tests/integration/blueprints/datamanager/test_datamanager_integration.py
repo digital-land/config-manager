@@ -131,7 +131,38 @@ class TestImportRoute:
         assert b"error" in response.data.lower()
 
 
+@pytest.mark.parametrize(
+    "path,stage,field",
+    [
+        ("datamanager/check-results", "check", "page_number"),
+        ("datamanager/check-transform", "comparison", "page_number"),
+        ("datamanager/check-transform", "comparison", "entity_page"),
+        ("assign-entities/check-results", "comparison", "page_number"),
+        ("assign-entities/check-results", "comparison", "entity_page"),
+    ],
+)
+@pytest.mark.parametrize("value", ["abc", "1.5", pytest.param("9" * 5000, id="long")])
+@rsps.activate
+def test_invalid_page_preserves_review(client, path, stage, field, value):
+    rsps.add(rsps.GET, f"{ASYNC_BASE}/paging", json=COMPLETED_TRANSFORM_REQUEST)
+    with client.session_transaction() as sess:
+        sess[f"reviewed_{stage}"] = ["paging"]
+    response = client.get(f"/{path}/paging", query_string={field: value})
+    assert response.status_code == 400
+    with client.session_transaction() as sess:
+        assert "paging" in sess[f"reviewed_{stage}"]
+
+
 class TestCheckResultsRoute:
+    @rsps.activate
+    def test_unexpected_error_hides_backend_details(self, client, caplog):
+        error = ConnectionError("private-backend-details")
+        rsps.add(rsps.GET, f"{ASYNC_BASE}/test-id", body=error)
+        response = client.get("/datamanager/check-results/test-id")
+        assert response.status_code == 500
+        assert b"private-backend-details" not in response.data
+        assert "private-backend-details" in caplog.text
+
     @rsps.activate
     def test_pending_renders_loading(self, client):
         rsps.add(
@@ -235,11 +266,14 @@ class TestAddDataConfirmRoute:
             )
         assert response.status_code == 200
         assert b"govuk-error-summary" in response.data
+        assert b"Dispatch rejected" not in response.data
 
     def test_github_error_renders_error(self, client):
         from application.blueprints.datamanager.services.github import (
-            GitHubWorkflowError,
+            GitHubAppAuthError,
         )
+        from application.db.models import RequestMeta
+        from application.extensions import db
 
         with client.session_transaction() as sess:
             sess["user"] = {"login": "test-user"}
@@ -248,7 +282,7 @@ class TestAddDataConfirmRoute:
             return_value=enrolled("confirm-int-error"),
         ), patch(
             "application.blueprints.datamanager.controllers.confirm.trigger_add_data_async_workflow",
-            side_effect=GitHubWorkflowError("credentials not configured"),
+            side_effect=GitHubAppAuthError("credentials not configured"),
         ):
             reviewed_comparison(client, "confirm-int-error")
             response = client.post(
@@ -256,6 +290,8 @@ class TestAddDataConfirmRoute:
             )
         assert response.status_code == 200
         assert b"govuk-error-summary" in response.data
+        assert b"credentials not configured" not in response.data
+        assert db.session.get(RequestMeta, "confirm-int-error").dispatched_at is None
 
 
 class TestCheckTransformRoute:

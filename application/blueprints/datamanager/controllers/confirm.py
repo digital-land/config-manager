@@ -33,7 +33,6 @@ from ..services.github import (
     config_branch_changed_for_collection,
     trigger_add_data_async_workflow,
     GitHubAppError,
-    GitHubWorkflowError,
 )
 
 logger = logging.getLogger(__name__)
@@ -268,6 +267,7 @@ def handle_add_data_confirm(request_id, *, override: bool = False):
     if not won_slot:
         return _render_already_submitted(source_flow, return_url)
 
+    workflow_error = "Could not start the GitHub workflow. Try again later."
     try:
         result = trigger_add_data_async_workflow(
             request_id=request_id,
@@ -275,15 +275,15 @@ def handle_add_data_confirm(request_id, *, override: bool = False):
             endpoints_to_retire=endpoints_to_retire,
             endpoints_to_unretire=endpoints_to_unretire,
         )
-    except GitHubWorkflowError as e:
+    except GitHubAppError as e:
         _release_dispatch(request_id)
         logger.exception(f"GitHub async workflow error: {e}")
-        raise ControllerError(f"GitHub workflow error: {str(e)}") from e
+        raise ControllerError(workflow_error) from e
 
     if not result["success"]:
         _release_dispatch(request_id)
         logger.error(f"Failed to trigger async workflow: {result['message']}")
-        raise ControllerError(f"Failed to trigger async workflow: {result['message']}")
+        raise ControllerError(workflow_error)
 
     if source_flow == "assign_entities":
         params = (req or {}).get("params") or {}
