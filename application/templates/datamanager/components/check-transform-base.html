@@ -315,7 +315,11 @@
             <div class="govuk-summary-list__row">
               <dt class="govuk-summary-list__key">Documentation URL</dt>
               <dd class="govuk-summary-list__value">
-                <a class="govuk-link" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer" style="word-break: break-all;">{{ documentation_url }}</a>
+                {% if documentation_url is valid_documentation_url %}
+                  <a class="govuk-link" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer" style="word-break: break-all;">{{ documentation_url }}</a>
+                {% else %}
+                  {{ documentation_url }}
+                {% endif %}
                 <strong class="govuk-tag {{ 'govuk-tag--green' if doc_is_gov_uk else 'govuk-tag--red' }}" style="margin-left: 6px; vertical-align: middle; font-size: 0.75rem;">{{ 'gov.uk' if doc_is_gov_uk else 'non-gov.uk' }}</strong>
               </dd>
             </div>

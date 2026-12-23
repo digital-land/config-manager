@@ -56,7 +56,6 @@
       </div>
       <form method="post" action="{{ url_for('datamanager.add_data_confirm_async', request_id=request_id) }}">
         <input type="hidden" name="endpoint_signature" value="{{ request.form.get('endpoint_signature', '') }}">
-        <input type="hidden" name="return_url" value="{{ return_url or '' }}">
         <input type="hidden" name="override" value="true">
         <button type="submit" class="govuk-button govuk-button--warning" data-module="govuk-button">
           Override and submit anyway

@@ -507,14 +507,18 @@ class TestCheckTransformRoute:
         # Representative points are passed to the clustered map source.
         assert b"geometryPoints" in response.data
 
+    @pytest.mark.parametrize(
+        "url,linked",
+        [("https://example.gov.uk/docs", True), ("data:text/plain,old", False)],
+    )
     @rsps.activate
-    def test_endpoint_url_shown_at_top(self, client):
+    def test_endpoint_url_shown_at_top(self, client, url, linked):
         request_json = {
             **COMPLETED_TRANSFORM_REQUEST,
             "params": {
                 **COMPLETED_TRANSFORM_REQUEST["params"],
                 "url": "https://example.com/data.csv",
-                "documentation_url": "https://example.gov.uk/docs",
+                "documentation_url": url,
             },
         }
         rsps.add(rsps.GET, f"{ASYNC_BASE}/test-id", json=request_json, status=200)
@@ -542,6 +546,8 @@ class TestCheckTransformRoute:
                     ):
                         response = client.get("/datamanager/check-transform/test-id")
         assert b"Endpoint URL" in response.data
+        assert url in response.text
+        assert (f'href="{url}"' in response.text) is linked
         assert (
             b'<a class="govuk-link" href="https://example.com/data.csv"'
             in response.data
