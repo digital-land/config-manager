@@ -29,7 +29,7 @@ from ..services.planning_data import (
     get_entities_for_organisation_and_dataset,
     get_entity_count_for_organisation_and_dataset,
 )
-from ..utils import REQUESTS_TIMEOUT, issue_severity_cell
+from ..utils import REQUESTS_TIMEOUT, get_page_number, issue_severity_cell
 
 logger = logging.getLogger(__name__)
 
@@ -907,6 +907,8 @@ def handle_check_transform(
     Shows a loading page while the async job is still running, and the full
     transformed data once it completes.
     """
+    page_number = get_page_number()
+    entity_page = get_page_number("entity_page")
     record_review("comparison", request_id, False)
     params = req.get("params") or {}
     organisation_code = params.get("organisationName") or params.get("organisation", "")
@@ -991,13 +993,11 @@ def handle_check_transform(
     duplicate_columns = _dedup_dynamic_columns(duplicate_candidates)
 
     # Calculate pagination for transformed facts and issue logs, and for entities.
-    page_number = max(1, int(flask_request.args.get("page_number", 1)))
     start_offset = (page_number - 1) * _ROWS_PER_PAGE
     resp_details = all_resp_details[start_offset : start_offset + _ROWS_PER_PAGE]
     page_start = start_offset + 1
     page_end = start_offset + len(resp_details)
     has_next_page = len(all_resp_details) > start_offset + _ROWS_PER_PAGE
-    entity_page = max(1, int(flask_request.args.get("entity_page", 1)))
 
     entity_search = flask_request.args.get("entity_search", "").strip()
     entity_filter = flask_request.args.get("entity_filter", "").strip()

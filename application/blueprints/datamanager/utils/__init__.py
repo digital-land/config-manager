@@ -1,11 +1,12 @@
 import csv
 import logging
+import re
 from datetime import datetime
 from io import StringIO
 
 import requests
 from dotenv import load_dotenv
-from flask import current_app, render_template
+from flask import abort, current_app, render_template, request
 from markupsafe import escape
 from werkzeug.exceptions import HTTPException
 
@@ -30,11 +31,20 @@ def issue_severity_cell(value):
     return cell
 
 
+def get_page_number(name="page_number"):
+    value = request.args.get(name, "1")
+    # At 500 rows per page, a 16-digit page keeps the offset within a signed bigint.
+    if not re.fullmatch(r"-?[0-9]{1,16}", value):
+        abort(400, description="Invalid page number.")
+    return max(1, int(value))
+
+
 def handle_error(e):
     if isinstance(e, HTTPException):
         return e
     logger.exception(f"Error: {e}")
-    return render_template("datamanager/error.html", message=str(e)), 500
+    message = "Something went wrong. Try again later."
+    return render_template("datamanager/error.html", message=message), 500
 
 
 # put this near the top, replacing your current get_spec_fields_from_datasette
