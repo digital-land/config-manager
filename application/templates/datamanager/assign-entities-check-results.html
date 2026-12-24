@@ -209,7 +209,7 @@
 {% endblock %}
 
 {% block pageScripts %}{{ super() }}
-<style {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<style nonce="{{ csp_nonce() }}">
   #redirect-status-actions[hidden] {
     display: none;
   }
@@ -268,7 +268,7 @@
     width: 24px;
   }
 </style>
-<script {% if config["ENV"]=="production" %}nonce="{{ csp_nonce() }}" {% endif %}>
+<script nonce="{{ csp_nonce() }}">
   var selectedCount = document.getElementById('duplicate-selected-count');
   var duplicateCheckboxes = document.querySelectorAll('.duplicate-checkbox');
   var selectAllCheckbox = document.getElementById('entity-redirect-select-all');

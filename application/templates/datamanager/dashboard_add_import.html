@@ -77,7 +77,7 @@ local-authority:SKP,article-4-direction-area,https://www.stockport.gov.uk/planni
 {% endblock %}
 
 {% block pageScripts %}
-<style>
+<style nonce="{{ csp_nonce() }}">
   .app-code-block {
     background-color: #f3f2f1;
     border: 1px solid #b1b4b6;

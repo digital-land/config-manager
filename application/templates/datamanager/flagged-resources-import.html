@@ -86,7 +86,7 @@ developer-agreement-transaction,8156bc2cbb89cf5586af5cd84f9bc37369875e37eaf3a453
 {% endblock %}
 
 {% block pageScripts %}
-<style>
+<style nonce="{{ csp_nonce() }}">
   .app-code-block {
     background-color: #f3f2f1;
     border: 1px solid #b1b4b6;
