@@ -122,7 +122,7 @@ python-dateutil==2.9.0.post0
     # via
     #   -r requirements/requirements.in
     #   pandas
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via -r requirements/requirements.in
 requests==2.34.2
     # via -r requirements/requirements.in
