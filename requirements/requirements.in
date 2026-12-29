@@ -3,7 +3,7 @@ govuk-frontend-jinja~=3.10.0
 Flask
 Flask-WTF
 gunicorn
-python-dotenv>=1.2.2
+python-dotenv>=1.2.5
 Flask-SQLAlchemy
 Flask-Migrate
 Flask-Caching>=2.3.1
