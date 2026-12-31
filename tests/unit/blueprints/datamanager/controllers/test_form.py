@@ -714,6 +714,7 @@ class TestHandleAddData:
         assert "new-preview-request-id" in response.headers["Location"]
         submitted_params = submit_request.call_args.args[0]
         assert "preview" not in submitted_params
+        assert submitted_params["detect_duplicates"] is False
         assert submitted_params["documentation_url"] == "https://example.gov.uk/docs"
         assert submitted_params["licence"] == "ogl3"
         assert submitted_params["start_date"] == "2024-06-01"

@@ -344,6 +344,7 @@ def _submit_assign_entities_request(
     organisation = organisation or _get_resource_organisation(resource, dataset_id)
     params = {
         "type": "add_data",
+        "detect_duplicates": True,
         "resource": resource,
         "dataset": dataset_id,
         "collection": collection_id,
