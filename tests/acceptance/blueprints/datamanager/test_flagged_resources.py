@@ -1606,6 +1606,7 @@ def test_resource_link_submits_assign_entities_request(client):
         "params": {
             "type": "add_data",
             "service": "manage",
+            "detect_duplicates": True,
             "resource": "resource-a",
             "dataset": "tree",
             "collection": "tree",
@@ -1695,6 +1696,7 @@ def test_direct_dataset_resource_skips_summary_page(client, logged_in_user):
     assert response.status_code == 302
     assert "/assign-entities/check-results/assign-id-1" in response.headers["Location"]
     params = json.loads(rsps.calls[0].request.body)["params"]
+    assert params["detect_duplicates"] is True
     assert params["github_branch"] == "config-manager-update"
     assert params["return_endpoint"] == "assign_entities.flagged_resources_start"
 
